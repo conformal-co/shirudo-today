@@ -35,7 +35,8 @@ signed config image.
      - Covers
    * - ``t0001-check-dco``
      - ``check-dco.sh``: subject, body and sign-off, the identities it
-       rejects, the author the sign-off must match, merge commits
+       rejects, the full names it wants, the author the sign-off must
+       match, merge commits
    * - ``t0002-check-spdx``
      - ``check-spdx.sh``: tag form by file type, the two expressions,
        the dual license of BPF sources and package files, vendored
@@ -107,6 +108,15 @@ signed config image.
      - The prerelease tag, assets, and repository token,
        and rejection of missing source, mismatched source and a bundle
        with the wrong checksum
+   * - ``t0011-main-status``
+     - ``main-status.sh``: the issue a failure on main opens, with its
+       commit, run, failed jobs and the changes since the last pass, or
+       none when the same commit passed before, the label created once, a
+       later failure added to the open issue once, a pass closing it and
+       a failure that finishes after it changing nothing, a scheduled run
+       judged with the pushes, the runs of a pull request, by hand,
+       cancelled or skipped passed over, and the issue of another
+       workflow left alone
 
 ``build`` (1)
 ~~~~~~~~~~~~~
@@ -268,7 +278,8 @@ signed config image.
        ``uprobe`` and ``uretprobe`` loads that run once, report their
        checked ``/proc/self/fd/<n>`` target paths and unload
    * - ``t3108-status-many``
-     - ``status --json`` with eighty loaded upatches lists all of them
+     - In ``functional/upatch-many/``, a VM of its own: ``status --json``
+       with eighty loaded upatches lists all of them
    * - ``t3109-policy-labels``
      - A loaded upatch labels executable and ordinary files, ORing
        multiple policy bits with a preexisting xattr; its signed policy
@@ -1537,9 +1548,9 @@ Platforms
 
 - Real TPMs. Every TPM test uses ``swtpm`` in the VM or the libtpms
   simulator helper.
-- Architectures. CI builds and runs the unit tests on arm64 and on
-  riscv64, under QEMU user emulation, with the BPF objects built from
-  the BTF of the x86-64 bpf-next kernel. The CI suite also runs unit,
+- Architectures. CI builds and runs the unit tests on arm64, and on
+  riscv64 under QEMU user emulation after each push to ``main``, with
+  the BPF objects built from the BTF of the x86-64 bpf-next kernel. The CI suite also runs unit,
   ``ci-checks`` and host functional tests on arm64 with ``VM=0``.
   Target VM tests, end-to-end tests and fuzzing run on x86-64 only. The
   test VM boots arm64 too, and ``t1007`` checks its arm64 settings without
