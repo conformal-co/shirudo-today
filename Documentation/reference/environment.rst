@@ -81,7 +81,16 @@ shirudo and shirudo-build
        running ``veritysetup``; the generator scripts
      - Search path. ``shirudo-build`` runs ``clang`` only from the path
        fixed when it was built: ``/usr/bin/clang``, or
-       ``/usr/lib/llvm-23/bin/clang`` in the Debian package.
+       ``/usr/lib/llvm-23/bin/clang`` in the Debian package, unless
+       ``CLANG`` names another.
+   * - ``CLANG``
+     - ``shirudo-build`` compiling a ``.bpf.c``, for ``build`` and ``bpm
+       build``
+     - The clang to run in place of the path fixed when the helper was
+       built, as an absolute path: a name without a leading ``/`` fails
+       the build, and ``PATH`` is not searched. It must be release 18 or
+       later, as must the fixed one, or the build fails; an empty value
+       counts as unset.
    * - ``SHIRUDO_INIT_ARGS``
      - ``shirudo.service``, from ``/etc/shirudo/init.env``
      - Arguments appended to ``init``. ``init`` accepts only

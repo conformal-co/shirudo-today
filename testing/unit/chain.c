@@ -61,13 +61,21 @@ static void upatch_tags_are_distinct(void)
 	EXPECT_STREQ(tags[1], "shirudo-unload");
 	EXPECT_STREQ(tags[2], "shirudo-java");
 	EXPECT_STREQ(tags[3], "shirudo-java-unload");
-	EXPECT_FALSE(chain_upatch_tag(3, true));
+	EXPECT_STREQ(chain_upatch_tag(UPATCH_TYPE_PYTHON, true),
+		     "shirudo-python");
+	EXPECT_STREQ(chain_upatch_tag(UPATCH_TYPE_NODE, false),
+		     "shirudo-node-unload");
+	EXPECT_STREQ(chain_upatch_tag(UPATCH_TYPE_PHP, false),
+		     "shirudo-php-unload");
+	EXPECT_FALSE(chain_upatch_tag(6, true));
+	EXPECT_FALSE(chain_upatch_tag(7, false));
+	EXPECT_FALSE(chain_upatch_tag(8, true));
 }
 
 /* The longest tag, with its NUL, the digest and a whole name. */
-static void java_unload_event_hashes_its_documented_input(void)
+static void runtime_unload_event_hashes_its_documented_input(void)
 {
-	static const char tag[] = "shirudo-java-unload";
+	static const char tag[] = "shirudo-python-unload";
 	__u8 payload[32], buf[sizeof(tag) + 32 + UPATCH_NAME_MAX];
 	char name[UPATCH_NAME_MAX + 1];
 	__u8 want[32], event[32];
@@ -150,7 +158,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(sha256_2_reports_a_failure),
 	UNIT_CASE(chain_events_hash_their_documented_input),
 	UNIT_CASE(upatch_tags_are_distinct),
-	UNIT_CASE(java_unload_event_hashes_its_documented_input),
+	UNIT_CASE(runtime_unload_event_hashes_its_documented_input),
 	UNIT_CASE(chain_fold_extends_like_the_register),
 	UNIT_CASE(chain_log_anchor_appends_a_systemd_record),
 	{}

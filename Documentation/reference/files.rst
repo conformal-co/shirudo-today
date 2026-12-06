@@ -60,7 +60,7 @@ Operator host
      - none
      - none
      - The compiler ``shirudo-build`` executes for ``.bpf.c`` input,
-       clang 23.
+       clang 23, unless ``CLANG`` names another by its absolute path.
    * - ``$(bindir)/shirudo-quote-check``
      - operator package, ``make install-operator``
      - ``0755``
@@ -259,18 +259,49 @@ carries ``/run`` from the initrd into the root file system.
      - seal, ``0644`` in a ``0755`` directory
      - The agent jar of a loaded Java upatch, readable by every JVM.
        ``init`` makes and labels the directory, and writes each jar
-       from its archive at boot. An unload, a purge and every upatch
+       from its archive at boot. Where SELinux runs, the directory
+       shirudo makes takes the type ``lib_t``, and each jar with it. An
+       unload, a purge and every upatch
        command replace a jar whose archive is not a Java load with one
        whose agent does nothing, which stays until the next boot.
+   * - ``/run/shirudo-runtime/<type>/``
+     - ``upatch load``, ``init``
+     - seal, ``0644`` files in ``0755`` directories
+     - The runtime patches of the loaded Python, Node.js and PHP
+       upatches, one directory per type: the loader of the upatch
+       ``<type>-runtime`` (``sitecustomize.py``, ``loader.js``
+       or for PHP the extracted tree ``loader/``), each
+       patch under ``patches/``, for PHP a tree ``patches/<name>/``.
+       A tree holds a copy of its tar, ``.archive.tar``, and is made in
+       ``.staging/`` beside its place and renamed there. ``init`` makes and labels
+       ``/run/shirudo-runtime``, on a stock kernel a tmpfs of its own when
+       ``/run`` is ``noexec``, and writes each file from its archive at
+       boot. Where SELinux runs, the directory shirudo makes takes the
+       type ``lib_t``, and so does every file and directory made below
+       it. An unload, a purge and every upatch command replace a file
+       whose archive is not a load of its type with one that does
+       nothing, which stays until the next boot, and remove what a
+       stopped load left in ``.staging/``; see
+       :doc:`/upatches/write/runtime-patches`.
+   * - ``/run/shirudo-runtime/env``
+     - ``upatch load``, ``upatch unload``, ``init``
+     - seal, ``0644``
+     - A ``KEY=VALUE`` line for each runtime whose loader is loaded, for
+       a container's ``--env-file`` or a unit's ``EnvironmentFile=``.
+       Rewritten only when that changes it, and removed when there is
+       none.
    * - ``/run/environment.d/shirudo.conf``
      - ``upatch load``, ``upatch unload``, ``init``
      - none, ``0644``
      - A ``-javaagent`` for each jar in ``/run/shirudo-java`` whose
        archive is a Java load, in name order, appended to
-       ``JAVA_TOOL_OPTIONS``. Rewritten only when that changes it, and
-       removed when there is none. It lasts as long as the jars it names. Root can change it.
+       ``JAVA_TOOL_OPTIONS``, then a line for each runtime whose loader
+       is loaded, appended to the variable that points the runtime at it.
+       Rewritten only when that changes it, and removed when there is
+       none. It lasts as long as the files it names. Root can change it.
        systemd's user managers read it; see
-       :doc:`/upatches/write/java-agents`.
+       :doc:`/upatches/write/java-agents` and
+       :doc:`/upatches/write/runtime-patches`.
 
 Runtime image
 ~~~~~~~~~~~~~
@@ -435,7 +466,8 @@ Extended attributes
      - Value and rules
    * - ``security.bpf.shirudo``
      - Every regular file and directory of shirudo's writable state:
-       ``/var/lib/shirudo``, ``/run/shirudo``, ``/run/shirudo-java``.
+       ``/var/lib/shirudo``, ``/run/shirudo``, ``/run/shirudo-java``,
+       ``/run/shirudo-runtime``.
      - 64 lowercase hex characters, the SHA-256 of the attribute name,
        the same on every build. The seal treats any value as the label.
        Only a task with runtime authority may set it (``SealLabel``).

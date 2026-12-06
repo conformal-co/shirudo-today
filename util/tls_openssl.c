@@ -27,6 +27,9 @@
 #include "image_config.h"
 #include "io.h"
 #include "log.h"
+#ifdef CONFIG_STOCK_KERNEL
+#include "stock_kernel.h"
+#endif
 
 /* Hybrid-first exception list; default policy below remains hybrid-only. */
 #define TLS_GROUPS	"*X25519MLKEM768:SecP256r1MLKEM768"
@@ -166,6 +169,13 @@ int tls_curl_policy(CURL *curl, struct tls_ca *ca)
 {
 	if (!curl)
 		return -EINVAL;
+#ifdef CONFIG_STOCK_KERNEL
+	/* libcurl's own bundle path is one distribution's. */
+	if (stock_ca_bundle() &&
+	    curl_easy_setopt(curl, CURLOPT_CAINFO,
+			     stock_ca_bundle()) != CURLE_OK)
+		return -EINVAL;
+#endif
 	if (curl_easy_setopt(curl, CURLOPT_SSLVERSION,
 			     (long)CURL_SSLVERSION_TLSv1_3) != CURLE_OK ||
 	    curl_easy_setopt(curl, CURLOPT_SSL_CTX_FUNCTION,

@@ -897,7 +897,9 @@ Attestation, event logs, and TPM
        ``Shirudo.Events``: the tag and its NUL, then the fixed fields, the
        name cut at 256 bytes and the sequence number most significant byte
        first; the event, or the next history root, is the digest, or zeros
-       with the error; a BPF or Java load or unload takes the model's tag
+       with the error; a BPF or Java load or unload takes the model's tag,
+       and an event under ``shirudo-python-unload``, the longest tag, or
+       ``shirudo-php-unload`` hashes the same way
    * - ``measured-fold-model``
      - ``measured_event()``, ``measured_holds()``
      - Every sequence of up to six init, load and unload records over two
@@ -1103,11 +1105,12 @@ Upatch format, metadata, and writers
      - Every file: the header is read from a buffer of exactly its size
        for files of any size
      - Reads nothing past the header; an accepted header has its magic,
-       version, zero reserved fields and a terminated name, a BPF or Java
-       payload, a signature, every section inside the file and behind
-       the header; a BPF payload has a loader of whole aligned
-       instructions and a ``.rodata`` offset inside the data, a Java
-       payload data and none of the loader's fields
+       version, zero reserved fields and a terminated name, a BPF, Java
+       or runtime patch payload, a signature, every section inside the
+       file and behind the header; a BPF payload has a loader of whole
+       aligned instructions and a ``.rodata`` offset inside the data, a
+       Java or runtime patch payload data and none of the loader's
+       fields
    * - ``upatch-signed-sections``
      - ``parse_signed_sections()``
      - Data of 15, 16, 40 and 64 bytes
@@ -1177,7 +1180,12 @@ Upatch format, metadata, and writers
        uprobe and a glob without ``,`` or ``|`` for a multi-uprobe, and
        the uprobe fields of the record; a refusal of the block, or a
        block that ends before or past the table, leaves nothing
-       allocated
+       allocated. Not in CI, by ``ci-skip.list``: it needs 9.8 GB, more
+       than the 6 GB CI gives a proof, and holds in 8 minutes when run
+       by hand. At these lengths the table leaves no room for a signed
+       file block, so the loop of ``parse_uprobe_files()`` is bound to
+       no turn, which the unwinding check confirms;
+       ``upatch-uprobe-files`` proves that parser
    * - ``upatch-uprobe-targets``
      - ``parse_uprobe_targets()``
      - The 50 bytes after one program in a 226-byte table, path and
@@ -1187,6 +1195,13 @@ Upatch format, metadata, and writers
        absolute path of its stated length without a NUL, one offset for a
        single uprobe, a build ID of 1 to 64 bytes, offsets non-empty and
        strictly rising, everything freed
+   * - ``upatch-uprobe-files``
+     - ``parse_uprobe_files()``
+     - A block of 15 to 113 bytes behind two programs, one or both of
+       them uprobes with one offset: no record, one and two
+     - Reads only the block; binds every uprobe program once, in rising
+       order, and no other program, to a file larger than the program's
+       offset and of at most 256 MiB, and ends behind the last record
    * - ``upatch-prog-kprobes``
      - The kprobe multi target records of ``prog_specs_parse()``
      - Arbitrary tables of 206 to 210 bytes, one program, 2 to 6 bytes
@@ -1378,6 +1393,16 @@ CLI, status, logging, and telemetry
      - A delay is at most 30 seconds, the value itself when shorter; a
        header line read only within itself, its value copied only when
        it fits
+   * - ``selinux-retype``
+     - ``selinux_context_retype()`` of :src:`util/selinux.c`
+     - Contexts of 0 to 10 bytes, with the kernel's terminator or
+       without, types of 0 to 3 bytes, every capacity; ``strsprintf()``
+       is a model of the one format the function writes with
+     - ``-EINVAL`` exactly for a context without a user, a role and a
+       type or with a NUL inside; else the user and the role as they
+       were, the new type and the level from its colon on, terminated
+       within the capacity, or ``-E2BIG``; no byte past the capacity is
+       written
    * - ``log-escape``
      - ``escape()`` of :src:`util/log.c`
      - Messages of 0 to 5 bytes, every buffer size
@@ -1938,12 +1963,13 @@ a proof covers.
        :src:`util/image_cache.c`, :src:`util/image_config.c`,
        :src:`util/image_guards.c`, :src:`util/image_keys.c`,
        :src:`util/image_runtime.c`, :src:`util/initrd.c`,
-       :src:`util/integrity.c`, :src:`util/java_agent.c`,
+       :src:`util/integrity.c`, :src:`util/runtime_agent.c`,
+       :src:`util/runtime_tree.c`,
        :src:`util/kernel_prereq.c`, :src:`util/keyring.c`,
        :src:`util/preflight.c`, :src:`util/seal.c`,
        :src:`util/tamper.c`, :src:`util/upatch_maps.c`,
        :src:`util/upatch_pins.c`, :src:`util/upatch_resolve.c`,
-       :src:`util/upatch_verify.c`
+       :src:`util/upatch_verify.c`, :src:`util/uprobe_target.c`
      - Mostly calls into the kernel, which CBMC has no body for: files,
        extended attributes, mounts, the device mapper, keyrings,
        ``bpf()``, netlink, ``/proc`` and the process's own limits
@@ -1972,6 +1998,16 @@ a proof covers.
        the zip directory and has zlib inflate the manifest. The ``jar``
        unit cases run it on every truncation and every byte flip of a
        jar; no harness is written for it yet
+   * - :src:`util/runtime_tar.c`, :src:`tools/shirudo-build/runtime.c`
+     - The canonical tar of a runtime patch, which the target reads only
+       from a payload whose signature it verified, and the builder's
+       packing of the operator's archive into it. The ``runtime_tar`` unit
+       cases and the ``runtime-tar`` fuzz target, which packs the members
+       of every tar the reader takes again and wants the input back,
+       check the reader, the ``runtime_payload`` unit cases and t3015
+       the builder; no harness is written for them yet. Both read a
+       size field with ``bpm_tar_octal()``, which ``bpm-tar-octal``
+       proves
    * - :src:`builtin-attest.c`, :src:`builtin-build.c`,
        :src:`builtin-config.c`, :src:`builtin-genkey.c`,
        :src:`builtin-image.c`, :src:`builtin-init.c`,

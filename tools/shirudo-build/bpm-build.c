@@ -42,6 +42,7 @@
 #include "malloc.h"
 #include "timefmt.h"
 #include "package.h"
+#include "runtime.h"
 #include "paths.h"
 #include "upatch.h"
 #include "version.h"
@@ -382,17 +383,28 @@ static bool build_version_ok(const char *s)
 	return s && strlen(s) < 128 && bpm_semver_valid(s);
 }
 
+/* The runtime type of u, 0 for a BPF upatch or a type there is none of. */
+static __u32 build_runtime_type(const struct bpm_build_upatch *u)
+{
+	__u32 type;
+
+	if (upatch_type_parse(u->type, &type) || !upatch_type_runtime(type))
+		return 0;
+	return type;
+}
+
 /*
- * A BPF upatch, or a Java agent jar, which has no maps to rewrite or
- * label and no programs for the tree's device classes.
+ * A BPF upatch, or a Java agent jar or a runtime patch, which has no maps
+ * to rewrite or label and no programs for the tree's device classes.
  */
 static bool build_upatch_type_ok(const struct bpm_build_upatch *u)
 {
+	__u32 type = build_runtime_type(u);
+
 	if (!strcmp(u->type, "bpf"))
 		return true;
-	return !strcmp(u->type, "java") &&
-	       name_has_suffix(u->source, strlen(u->source), ".jar") &&
-	       !u->n_rodata && !u->n_policies;
+	return type && runtime_source_ok(type, u->source) &&
+	       !u->n_rodata && !u->n_policies && !u->uprobe_root[0];
 }
 
 static int build_default_targets(struct bpm_build_upatch *u)
@@ -603,6 +615,9 @@ static int build_parse_spec(struct bpm_build_spec *spec, char *body)
 			} else if (!strcmp(key, "unload_target")) {
 				dst = upatch->unload_target;
 				cap = sizeof(upatch->unload_target);
+			} else if (!strcmp(key, "uprobe_root")) {
+				dst = upatch->uprobe_root;
+				cap = sizeof(upatch->uprobe_root);
 			} else {
 				return -EINVAL;
 			}
@@ -839,6 +854,29 @@ static int build_resolve_source(const struct bpm_build_spec *spec,
 	if (stat(path, st))
 		return -errno;
 	if (!S_ISREG(st->st_mode) || !build_within(spec->scope, path))
+		return -EINVAL;
+	if (!realpath(path, out))
+		return -errno;
+	if (strlen(out) >= cap)
+		return -ENAMETOOLONG;
+	return 0;
+}
+
+/* A directory of the package's tree, as build_resolve_source() a file. */
+static int build_resolve_dir(const struct bpm_build_spec *spec,
+			     const char *dir, char *out, size_t cap)
+{
+	char path[PATH_MAX];
+	struct stat st;
+
+	if (!dir[0] || dir[0] == '/' || str_contains(dir, "../") ||
+	    !strcmp(dir, ".."))
+		return -EINVAL;
+	if (strsprintf(path, sizeof(path), "%s/%s", spec->scope, dir) < 0)
+		return -ENAMETOOLONG;
+	if (stat(path, &st))
+		return -errno;
+	if (!S_ISDIR(st.st_mode) || !build_within(spec->scope, path))
 		return -EINVAL;
 	if (!realpath(path, out))
 		return -errno;
@@ -1245,8 +1283,13 @@ int build_upatch_name(const char *source, char *out, size_t cap)
 		out[n - 6] = '\0';
 	else if (name_has_suffix(out, n, ".o"))
 		out[n - 2] = '\0';
-	else if (name_has_suffix(out, n, ".jar"))
+	else if (name_has_suffix(out, n, ".jar") ||
+		 name_has_suffix(out, n, ".zip") ||
+		 name_has_suffix(out, n, ".tar"))
 		out[n - 4] = '\0';
+	else if (name_has_suffix(out, n, ".py") ||
+		 name_has_suffix(out, n, ".js"))
+		out[n - 3] = '\0';
 	return 0;
 }
 
@@ -1367,7 +1410,7 @@ static int build_upatch_unload(struct bpm_build_upatch *u, const char *load,
 {
 	__u8 payload[CRYPTO_SHA256_LEN];
 	struct upatch parsed = {};
-	bool java;
+	__u32 runtime_type;
 	int ret;
 
 	if (upatch_open(load, &parsed))
@@ -1382,29 +1425,31 @@ static int build_upatch_unload(struct bpm_build_upatch *u, const char *load,
 	memcpy(payload, parsed.hdr.payload_sha256, sizeof(payload));
 	ret = strscpy(u->type, upatch_type_str(&parsed), sizeof(u->type)) < 0 ?
 	      -EINVAL : 0;
-	java = parsed.hdr.type == UPATCH_TYPE_JAVA;
+	runtime_type = upatch_type_runtime(parsed.hdr.type) ?
+		       parsed.hdr.type : 0;
 	upatch_close(&parsed);
 	if (ret)
 		return ret;
-	if (java)
-		ret = build_package_java_unload(u->name, payload, unload, pkey,
-						cert);
+	if (runtime_type)
+		ret = build_package_runtime_unload(runtime_type, u->name,
+						   payload, unload, pkey, cert);
 	else
 		ret = build_package_unload(u->name, payload, unload, pkey,
 					   cert);
 	return ret < 0 ? ret : ret ? -EIO : 0;
 }
 
-static int build_java_upatch(struct bpm_build_upatch *u, const char *source,
-			     const char *load, const char *unload,
-			     const char *pkey, const char *cert)
+static int build_runtime_upatch(struct bpm_build_upatch *u, __u32 type,
+				const char *source, const char *load,
+				const char *unload, const char *pkey,
+				const char *cert)
 {
 	char name[UPATCH_NAME_MAX];
 	int ret;
 
 	if (build_upatch_name(source, name, sizeof(name)))
 		return -ENAMETOOLONG;
-	ret = build_package_java_load(source, load, name, pkey, cert);
+	ret = build_package_runtime_load(type, source, load, name, pkey, cert);
 	if (ret)
 		return ret < 0 ? ret : -EIO;
 	return build_upatch_unload(u, load, unload, pkey, cert);
@@ -1446,6 +1491,7 @@ static int build_upatches(struct bpm_build_spec *spec, const char *pkey,
 	for (size_t i = 0; i < spec->n_upatches; i++) {
 		char source[PATH_MAX], load[PATH_MAX], unload[PATH_MAX];
 		char object[PATH_MAX], name[UPATCH_NAME_MAX];
+		char uprobe_root[PATH_MAX];
 		struct upatch_policy_label_entry *labels = NULL;
 		struct bpm_build_upatch *u = &spec->upatches[i];
 		const char *bpf_o = source, *src_path = NULL;
@@ -1463,9 +1509,10 @@ static int build_upatches(struct bpm_build_spec *spec, const char *pkey,
 		if (strscpy(u->load_path, load, sizeof(u->load_path)) < 0 ||
 		    strscpy(u->unload_path, unload, sizeof(u->unload_path)) < 0)
 			return -ENAMETOOLONG;
-		if (!strcmp(u->type, "java")) {
-			ret = build_java_upatch(u, source, load, unload, pkey,
-						cert);
+		if (build_runtime_type(u)) {
+			ret = build_runtime_upatch(u, build_runtime_type(u),
+						   source, load, unload, pkey,
+						   cert);
 			if (ret)
 				return ret;
 			continue;
@@ -1508,8 +1555,20 @@ static int build_upatches(struct bpm_build_spec *spec, const char *pkey,
 				return ret;
 			}
 		}
+		if (u->uprobe_root[0]) {
+			ret = build_resolve_dir(spec, u->uprobe_root, uprobe_root,
+						sizeof(uprobe_root));
+			if (ret) {
+				pr_err("bpm build: uprobe_root %s is no directory of the package",
+				       u->uprobe_root);
+				xfree(labels, size_mul(nr_labels, sizeof(*labels)));
+				return ret;
+			}
+			build_set_uprobe_root(uprobe_root);
+		}
 		ret = build_package_load(bpf_o, src_path, load, name,
 					 labels, nr_labels, pkey, cert);
+		build_set_uprobe_root(NULL);
 		xfree(labels, size_mul(nr_labels, sizeof(*labels)));
 		if (bpf_o == object)
 			unlink(object);

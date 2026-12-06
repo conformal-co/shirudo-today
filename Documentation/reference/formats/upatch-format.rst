@@ -161,9 +161,12 @@ Header
    * - 352
      - 4
      - ``type``
-     - ``1`` (``UPATCH_TYPE_BPF``) or ``2`` (``UPATCH_TYPE_JAVA``), see
-       `Java payloads`_. Equal to the signed ``PTYP`` section, or 1 where
-       there is none.
+     - ``1`` (``UPATCH_TYPE_BPF``), ``2`` (``UPATCH_TYPE_JAVA``), or a
+       runtime patch: ``3`` (``UPATCH_TYPE_PYTHON``), ``4``
+       (``UPATCH_TYPE_NODE``) or ``5`` (``UPATCH_TYPE_PHP``); see
+       `Java payloads`_ and `Runtime patch payloads`_. Any other value
+       is refused. Equal to the signed
+       ``PTYP`` section, or 1 where there is none.
    * - 356
      - 4
      - ``reserved1``
@@ -194,7 +197,8 @@ Signature
    * - Size
      - At most 16 KiB from the writer. The kernel accepts at most 64 KiB.
    * - Verifier
-     - For a Java payload, the target in userspace, see `Java payloads`_.
+     - For a Java or runtime patch payload, the target in userspace, see
+       `Java payloads`_.
        For a BPF payload, the kernel, during ``BPF_PROG_LOAD`` of the loader, with
        ``attr.keyring_id`` set to ``KEY_SPEC_BPF_KEYRING`` (the ``.bpf``
        keyring). The target passes ``data`` as the frozen value of a
@@ -325,17 +329,21 @@ Section tags
      - ``0x50595450``
      - 4
      - The payload type, a little-endian ``__u32`` equal to the header
-       ``type``. Required in a Java payload, absent from a BPF one.
+       ``type``. Required in a Java or runtime patch payload, absent from
+       a BPF one.
    * - ``JAVA``
      - ``0x4156414a``
      - variable, non-zero
-     - The Java agent ``.jar``, byte for byte. Required in a Java load
-       artifact.
+     - The payload of a runtime load, byte for byte: the Java agent
+       ``.jar``, the Python or Node.js file, or the canonical tar
+       of a PHP one. Required in a Java or runtime patch load
+       artifact; the tag keeps the name it had when it held jars alone.
 
 For a BPF payload the writer emits ``NAME``, then ``UNLD`` for an unload
 directive, or ``UPGM`` and optional ``DCDB`` and ``SHPL`` sections for a
-load artifact. For a Java payload it emits ``NAME`` and ``PTYP``, then
-``UNLD`` for an unload directive or ``JAVA`` for a load artifact.
+load artifact. For a Java or runtime patch payload it emits ``NAME`` and
+``PTYP``, then ``UNLD`` for an unload directive or ``JAVA`` for a load
+artifact.
 
 Java payloads
 ~~~~~~~~~~~~~
@@ -357,6 +365,51 @@ carry no ``PTYP``. A Java payload cannot pass for a BPF one either: its
 ``data`` has no loader, and any split of its signed bytes into a loader and
 data leaves a directory that does not end at the trailer, so the reader
 finds no ``NAME`` and the load refuses.
+
+Runtime patch payloads
+~~~~~~~~~~~~~~~~~~~~~~
+
+A Python, Node.js or PHP payload (``type`` 3, 4 or 6) is laid out,
+signed and verified as a Java payload is, with its own ``type`` in the
+header and in ``PTYP``. Its ``JAVA`` section holds one file for Python
+and Node.js. For PHP it holds a canonical tar, which the
+builder packs from the operator's ``.zip`` or ``.tar`` and which is the
+only archive form the target extracts:
+
+- 512-byte blocks: each member's ustar header, then its data padded
+  with zero bytes to a whole block, and after the last member exactly
+  two zero blocks, with which the tar ends;
+- regular files (type ``0``) and directories (type ``5``, no data) only,
+  at most 1024 of them;
+- the member path in the 100-byte name field alone, the prefix field
+  empty: relative, at most 99 bytes, of components that are not empty,
+  do not start with ``.`` and hold no control byte; the name of a
+  directory ends in one ``/``, which is not part of its path;
+- every other header field fixed: mode ``0000644`` for a file and
+  ``0000755`` for a directory, owner, group and time ``0``, the size in
+  eleven octal digits, the magic ``ustar``, a NUL and the version
+  ``00``, no link name, no owner or group name, and the checksum as six
+  octal digits, a NUL and a blank;
+- every directory a member lies in is a member itself, and comes before
+  it;
+- the paths rise strictly when two are compared component by component,
+  each component as its bytes: a directory is followed by all it holds,
+  ``a/`` and ``a/b`` come before ``a-b``, and no path is there twice.
+
+A tree of files and directories therefore has exactly one canonical
+tar, and a tar has one payload digest. The target refuses every other
+form: a member out of order or there twice, a file where a later
+member needs a directory, a member whose directory is no member, a
+header that differs in any byte from the one above, data padded with
+anything but zeros, one zero block or three at the end, and any byte
+after them. The builder adds the directories the operator's archive
+left out and refuses an archive that names a path twice, or as a file
+and as a directory.
+
+The upatch named ``<type>-runtime`` is its runtime's loader; a name of that
+form is refused for a payload of another type. A PHP loader's tar holds
+``conf.d/shirudo.ini``. See
+:doc:`/upatches/write/runtime-patches`.
 
 UPGM section
 ~~~~~~~~~~~~
@@ -509,8 +562,9 @@ and a table whose XDP entries share a class.
 :doc:`/upatches/write/attach-kinds` says how a device is classified.
 
 When any entry has kind 7, 9, 10 or 11, one ``UPUT`` block follows the
-program entries and ends the section. Without such an entry the section
-ends after the program entries.
+program entries. A ``UPKS`` block follows for kprobe multi entries, and
+a ``UPUF`` block, described below, may end the section. Without such
+entries the section ends after the program entries.
 
 .. list-table::
    :header-rows: 1
@@ -571,6 +625,69 @@ variable parts:
      - offsets
      - ``nr_offsets`` little-endian ``u64`` ELF file offsets, strictly
        increasing.
+
+A ``UPUF`` block ends the section of an upatch that was built with
+``--uprobe-root``. It binds each uprobe program to the content of the
+file its offsets were taken from; the target attaches the program to
+every file at the record's path that has this size and SHA-256, on the
+host and in the root of a running container, and to no other. Without
+the block the path names a file of the target host, found by build ID.
+The block is part of the ``UPGM`` section and so of the signed data.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 6 20 66
+
+   * - Offset
+     - Size
+     - Field
+     - Value
+   * - +0
+     - 4
+     - ``magic``
+     - ``0x46555055``, the bytes ``UPUF``.
+   * - +4
+     - 4
+     - ``version``
+     - ``1``.
+   * - +8
+     - 4
+     - ``nr_files``
+     - Number of file records, equal to the number of kind 7, 9, 10 and
+       11 entries.
+   * - +12
+     - 4
+     - ``reserved``
+     - 0.
+
+Each file record is 48 bytes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 6 20 66
+
+   * - Offset
+     - Size
+     - Field
+     - Value
+   * - +0
+     - 4
+     - ``prog_idx``
+     - Index of a kind 7, 9, 10 or 11 program entry. The records are in
+       rising ``prog_idx`` order, one for each such entry.
+   * - +4
+     - 4
+     - ``reserved``
+     - 0.
+   * - +8
+     - 8
+     - ``size``
+     - Size of the file in bytes, greater than every offset of the
+       entry's ``UPUT`` record and at most 268435456 (256 MiB).
+   * - +16
+     - 32
+     - ``sha256``
+     - SHA-256 of the file.
 
 DCDB section
 ~~~~~~~~~~~~
@@ -843,12 +960,14 @@ of checks 1 to 7 is reported as ``parser_rejected``, see
 #. ``payload_sha256`` equals SHA-256 of ``loader_insns || data``.
 #. A ``UPGM`` section is present and parses: version 1 (any other version
    is ``EOPNOTSUPP``), ``nr_maps`` and ``nr_progs`` equal to the header's,
-   every entry valid for its role and kind, and a ``UPUT`` block that is
-   present exactly when a kind 7, 9, 10 or 11 entry exists and ends the
-   section.
-#. Each ``uprobe``, ``uretprobe``, ``uprobe.multi`` and
-   ``uretprobe.multi`` target file is a regular file whose GNU build ID
-   equals the recorded one.
+   every entry valid for its role and kind, a ``UPUT`` block that is
+   present exactly when a kind 7, 9, 10 or 11 entry exists, and nothing
+   behind the blocks but one valid ``UPUF`` block.
+#. Without a ``UPUF`` block, each ``uprobe``, ``uretprobe``,
+   ``uprobe.multi`` and ``uretprobe.multi`` target file is a regular
+   file of the host whose GNU build ID equals the recorded one. With
+   one, no file is required: the programs attach to the files that have
+   the recorded size and SHA-256.
 #. The kernel verifies the signature in ``BPF_PROG_LOAD``.
 
 A Java load artifact passes the reader, then, in place of the checks
@@ -860,6 +979,13 @@ certificate ``init`` enrolled in the ``.bpf`` keyring
 (``signature_rejected``). A Java unload directive takes the same checks
 with ``UNLD`` in place of ``JAVA`` and bit 0 set. See
 :doc:`/upatches/write/java-agents`.
+
+A runtime patch load artifact takes the same checks with ``PTYP`` its
+type, 3, 4 or 6, then, before anything is written: its name is no other
+runtime's loader name, and a PHP payload is a canonical tar that,
+for a loader, holds its entry file
+(``parser_rejected``). Its unload directive takes the checks of a Java one
+with its type. See :doc:`/upatches/write/runtime-patches`.
 
 An unload directive passes the reader, then these checks:
 
@@ -893,6 +1019,9 @@ Versioning
    * - ``UPUT``
      - 1
      - Load refused.
+   * - ``UPUF``
+     - 1
+     - Load refused.
    * - ``DCDB``
      - 1
      - Treats the directory as absent.
@@ -907,7 +1036,7 @@ A section tag the reader does not know makes it treat the directory as
 absent. A new section therefore needs readers that know its tag before
 writers emit it. Reserved fields are 0 in every file a writer emits. The
 reader checks ``reserved1`` to ``reserved3``, the directory entries'
-``reserved`` and the ``UPUT`` ``reserved`` field. It does not check
+``reserved`` and the ``UPUT`` and ``UPUF`` ``reserved`` fields. It does not check
 ``flags`` bits 1 to 31 or the ``DCDB`` ``reserved`` field.
 
 Limits

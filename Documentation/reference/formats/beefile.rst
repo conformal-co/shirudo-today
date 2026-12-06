@@ -32,8 +32,9 @@ a package may have:
        source, target                 a file shipped as it is
    [[upatches]]                       up to 128
        source                         the BPF program, names the upatch
-       type                           bpf or java
+       type                           bpf, java, python, node or php
        load_target, unload_target     where the artifacts go
+       uprobe_root                    where the uprobes' binaries are
      [[upatches.rodata]]              up to 16 per upatch
        symbol, input, generator,      generated .rodata
        update
@@ -206,16 +207,24 @@ from the artifact's payload digest, so a package always ships both.
      - string
      - yes
      - A ``.bpf.c``, ``.bpf.o`` or ``.o`` file inside the package
-       directory, or a ``.jar`` for a Java upatch, under the same rules as
-       a file ``source``. The upatch name is its base name without
-       ``.bpf.c``, ``.bpf.o``, ``.o`` or ``.jar``. There is no key to set
-       another name.
+       directory, a ``.jar`` for a Java upatch, a ``.py`` or ``.js``
+       for a Python or Node.js one, or a ``.zip`` or
+       ``.tar`` for a PHP one, under the same rules as a file
+       ``source``. The upatch name is its base name without ``.bpf.c``,
+       ``.bpf.o``, ``.o``, ``.jar``, ``.py``, ``.js``, ``.zip``
+       or ``.tar``: the loader of a runtime is the source
+       ``<type>-runtime.<ext>``, ``python-runtime.py`` for one. There is
+       no key to set another name.
    * - ``type``
      - string
      - no
-     - ``bpf``, the default, or ``java``, in any case. A ``java`` upatch
-       signs its ``.jar`` source as a Java agent (see
-       :doc:`/reference/cli/build`) and takes no ``[[upatches.rodata]]``
+     - ``bpf``, the default, ``java``, ``python``, ``node`` or
+       ``php``, in any case. A ``java`` upatch signs its
+       ``.jar`` source as a Java agent, and one of the other runtime
+       types its source as a runtime patch, an archive packed into the
+       canonical tar first (see :doc:`/reference/cli/build` and
+       :doc:`/upatches/write/runtime-patches`). The source must be of the
+       type's kind, and a runtime upatch takes no ``[[upatches.rodata]]``
        or ``[[upatches.policy]]``.
    * - ``load_target``
      - string
@@ -228,6 +237,14 @@ from the artifact's payload digest, so a package always ships both.
      - no
      - The member path of the unload directive. Default:
        ``upatches/<base>.unload.upatch``.
+   * - ``uprobe_root``
+     - string
+     - no
+     - A directory beside the Beefile, without ``..``, that holds the
+       binaries of the upatch's uprobe sections at their paths, as
+       ``shirudo build --uprobe-root`` reads them, which binds each
+       uprobe to the content of the file read. Not for a runtime
+       upatch.
 
 .. code-block:: toml
 
@@ -250,7 +267,7 @@ package's ``/usr/share/shirudo/bpf/include``, and ``vmlinux.h`` at
 ``--vmlinux``, then at ``./vmlinux.h`` and ``./vendor/linux/vmlinux.h``
 of the directory ``bpm build`` runs in, then of the package directory,
 then at the installed path. ``bpm build`` passes no extra compiler
-flags.
+flags, so a upatch is built for the architecture ``bpm build`` runs on.
 
 ``[[upatches.rodata]]``
 ~~~~~~~~~~~~~~~~~~~~~~~

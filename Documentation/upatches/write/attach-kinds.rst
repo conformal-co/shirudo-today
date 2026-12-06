@@ -223,8 +223,9 @@ return of any kernel function that kallsyms lists, whether or not it is in
 BTF. ``kprobe/<symbol>+<offset>`` probes an instruction inside the
 function. The offset is decimal or ``0x`` hexadecimal. A leading zero is
 refused rather than read as octal, and a ``kretprobe`` takes no offset.
-The program reads its arguments from ``struct pt_regs``, so the source
-defines the ``__TARGET_ARCH_*`` macro for ``bpf_tracing.h``.
+The program reads its arguments from ``struct pt_regs``, through the
+``__TARGET_ARCH_*`` macro that ``shirudo build`` defines for
+``bpf_tracing.h``.
 
 shirudo reads the kprobe PMU's type from
 ``/sys/bus/event_source/devices/kprobe/type`` and, for a return probe, the
@@ -278,6 +279,70 @@ event on every CPU for ``/proc/self/fd/<n>``, the descriptor it checked,
 at the recorded offset. The kernel resolves that path to the inode
 shirudo checked, not to whatever ``<path>`` names later. shirudo attaches
 the program to the event with ``BPF_LINK_CREATE`` and ``BPF_PERF_EVENT``.
+
+Binaries in containers
+~~~~~~~~~~~~~~~~~~~~~~
+
+Built as above, a uprobe names a file of the target host: ``<path>`` is
+opened there, and a load fails when it is missing or another build. No
+container is searched for it.
+
+A uprobe built with ``shirudo build --uprobe-root <dir>``, or
+``uprobe_root`` in a Beefile, is bound to a file's content instead. The
+builder reads the binary at ``<dir><path>``, a copy of the target's file
+tree, and signs its size and SHA-256 with the path and the offsets
+(the ``UPUF`` block, :doc:`/reference/formats/upatch-format`). That is
+how a uprobe reaches a binary that only a container runs, or one the
+operator's host has under another path or not at all.
+
+On the target, shirudo looks at ``<path>`` beneath the root of every
+running process, ``/proc/<pid>/root``, each root once; the host's own
+root is among them. In each it resolves the path without following a
+symbolic or magic link, so ``<path>`` is the file's real path in the
+image: the builder refuses a path that passes a link in ``<dir>``, and
+names the real path it leads to there. shirudo opens what it finds
+with ``O_PATH``, which has no effect on a device or a FIFO. Only a regular file of exactly the signed size is
+opened for reading, through that descriptor, and hashed; a file whose
+size or times change meanwhile is passed over. shirudo runs no ELF
+parser over such a file. The program is attached to **every** distinct
+file with the signed SHA-256, by the descriptor that was hashed, and to
+no other file: one that only carries the build ID, or sits at the path
+in a container that started earlier, is passed over and hides nothing.
+
+The kernel places a uprobe on the inode that holds the file's data, for
+a file of an overlayfs image layer the layer's. One link therefore
+covers every container that runs the binary from that layer, also one
+started later, for as long as one of them runs: a pass of ``upatch
+reconcile`` that finds the file in no root removes its link. Each
+link is pinned as ``uprobe_file_<program>_<id>``, where the id names
+that inode, and the program as ``uprobe_prog_<program>``.
+
+A file can appear after the load: a container of another image, the
+same build in another layer, the first container after a boot.
+``shirudo upatch reconcile`` scans again and attaches the program to
+each file it is not on yet (:doc:`/reference/cli/upatch-reconcile`).
+With no file at all the upatch is loaded and waits: ``upatch load``
+and boot restore succeed, and ``status`` shows ``uprobe (waiting for
+its file)`` where it otherwise shows ``uprobe (<n> files)``. Until a pass has run, a process started from a new file
+runs without the probe.
+
+What to know when writing such a program:
+
+- It runs in every process that maps a covered file, in every
+  container.
+- A file that is replaced, by an image update or by a container that
+  writes its own copy, is a new inode, and one written in place is a
+  new file too. The next pass removes the link of the old one and
+  covers the new one if it still has the signed content, never if it
+  does not.
+- One scan looks into at most 4096 roots and a program is attached to
+  at most 1024 files, and one container or user gets 64 of those roots
+  and 16 of those files. Past any of them, the pass logs a warning that
+  says what is not covered.
+- Before Linux 6.6 an overlayfs does not tell its layers' inodes apart
+  from outside, so a file two containers share counts as two, and the
+  program runs twice for one hit there. Write the program so that a
+  second run does no harm, or bind it to 6.6 and later.
 
 ``uprobe.s`` and ``uretprobe.s`` declare sleepable programs, as the
 ``.s`` forms of ``uprobe.multi`` do, with the same attach kinds, 10 and 11.

@@ -45,7 +45,9 @@ upatch. ``--json`` prints the list as ``{"schema":1,"maps":[...]}`` with
 One map
 ~~~~~~~
 
-With ``<upatch> <map>``, ``map`` reads the map:
+With ``<upatch> <map>``, ``map`` reads the map. ``<map>`` is its name in
+the object, which the build holds to the 15 characters the kernel keeps
+of a map name:
 
 - A map is decoded through its BTF types when the build kept them
   (``shirudo build`` compiles with ``-g``).

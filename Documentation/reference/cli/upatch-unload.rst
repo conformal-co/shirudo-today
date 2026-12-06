@@ -77,6 +77,13 @@ a user manager started before the unload still names it in
 jar is missing. A BPF unload directive that names a Java upatch is
 refused with ``payload_mismatch``.
 
+The directive of a runtime patch (see
+:doc:`/upatches/write/runtime-patches`) takes the same steps with its
+type: the ``<type>_verify`` phase, the archive must be a load of the
+directive's type, the ``<type>_unload`` event, then the file, or the
+extracted tree, is replaced with one that does nothing, and both
+environment files are rewritten.
+
 An unload moves the register forward. It never returns the register to
 the value it had before the load.
 

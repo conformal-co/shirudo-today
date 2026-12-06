@@ -54,6 +54,15 @@ test_expect_success 'a value gets what its placeholder asks for' '
 	grep -qx keys "$W/out"
 '
 
+test_expect_success 'build offers each input it takes' '
+	mkdir "$W/in" &&
+	(cd "$W/in" &&
+	 touch a.bpf.c b.bpf.o c.jar d.py e.js f.zip g.tar h.txt) &&
+	(cd "$W/in" && complete_words build "") | sort >"$W/out" &&
+	printf "%s\n" a.bpf.c b.bpf.o c.jar d.py e.js f.zip g.tar >"$W/want" &&
+	cmp -s "$W/out" "$W/want"
+'
+
 test_expect_success 'a leaf command lists no subcommands and logs nothing' '
 	"$SHIRUDO" upatch load --list-cmds >"$W/out" 2>"$W/err" &&
 	test ! -s "$W/out" && test ! -s "$W/err"

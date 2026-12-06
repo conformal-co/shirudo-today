@@ -7,7 +7,7 @@ listeners, DNS answers, watched destinations, privilege transitions
 and access to credential and persistence files. Every hook observes;
 nothing in this package enforces. `userns-unshare-counter` counts calls
 to `unshare()` that request a new user namespace; it does not block or
-change them. Its `userns_unshare_calls` per-CPU map holds the count.
+change them. Its `unshare_calls` per-CPU map holds the count.
 
 Each table lives in one BPF arena and holds one export interval: the
 export flips to a fresh buffer, drains the previous one and clears it,
@@ -59,7 +59,7 @@ shirudo bpm tree append kernel-obs-<version>.bee oci://<registry>/<tree> --keys-
 ## Tables
 
 To inspect the unshare counter, use `shirudo upatch map
-userns-unshare-counter userns_unshare_calls`. Running `unshare -U true`
+userns-unshare-counter unshare_calls`. Running `unshare -U true`
 triggers the traced path.
 
 | Map | Key | Records |

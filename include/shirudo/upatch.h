@@ -8,6 +8,7 @@
 #ifndef SHIRUDO_UPATCH_H
 #define SHIRUDO_UPATCH_H
 
+#include <stdbool.h>
 #include <string.h>
 
 #include <shirudo/byteorder.h>
@@ -17,8 +18,9 @@
 /*
  * The PKCS#7 signature covers insns || data (the gen_loader metadata
  * blob), verified by the kernel at load time; payload_sha256 is SHA-256
- * of that same concatenation. A Java payload has no insns, and the target
- * verifies its signature over the data against the sealed certificates.
+ * of that same concatenation. A runtime payload, Java or one of the
+ * runtime patch languages, has no insns, and the target verifies its
+ * signature over the data against the sealed certificates.
  * See the kernel's Documentation/bpf/signing.rst and
  * Documentation/reference/formats/upatch-format.rst in this tree.
  */
@@ -30,7 +32,17 @@
 enum upatch_type {
 	UPATCH_TYPE_BPF = 1,
 	UPATCH_TYPE_JAVA = 2,
+	UPATCH_TYPE_PYTHON = 3,
+	UPATCH_TYPE_NODE = 4,
+	UPATCH_TYPE_PHP = 5,
 };
+
+/* The payload types a runtime loads from a file: no loader, no insns. */
+static inline bool upatch_type_runtime(__u32 type)
+{
+	return type == UPATCH_TYPE_JAVA || type == UPATCH_TYPE_PYTHON ||
+	       type == UPATCH_TYPE_NODE || type == UPATCH_TYPE_PHP;
+}
 
 #define UPATCH_NAME_MAX		256
 #define UPATCH_BPFFS_NAME_MAX	(2 * UPATCH_NAME_MAX)
@@ -74,9 +86,11 @@ BUILD_BUG_ON(sizeof(struct upatch_header) != UPATCH_HEADER_SIZE);
  * ignores the bytes behind its own.
  * A LOAD carries its name and its attach metadata, an UNLOAD directive
  * the name of its target and the payload digest it expects, and a LOAD
- * carries decoders when its programs declare any. A Java upatch carries
- * its payload type, which the header's type must match, and a Java LOAD
- * its agent .jar.
+ * carries decoders when its programs declare any. A runtime upatch
+ * carries its payload type, which the header's type must match, and a
+ * runtime LOAD its payload: the agent .jar of a Java one, the file or
+ * the canonical tar of a runtime patch, under the tag first named for
+ * the jar.
  */
 #define UPATCH_SIGNED_TRAILER_MAGIC	0x52544753u	/* "SGTR" le */
 #define UPATCH_SIGNED_VERSION		1u
@@ -200,6 +214,10 @@ struct upatch_decoder_blob {
 #define UPATCH_UPROBE_PATH_MAX	4096u
 #define UPATCH_BUILD_ID_MAX	64u
 #define UPATCH_UPROBE_OFFSETS_MAX	(1u << 20)
+#define UPATCH_UPROBE_FILE_MAGIC	0x46555055u /* "UPUF" le */
+#define UPATCH_UPROBE_FILE_VERSION	1u
+/* The largest binary a uprobe is bound to by content: what a load hashes. */
+#define UPATCH_UPROBE_FILE_SIZE_MAX	(256ull << 20)
 #define UPATCH_KPROBE_TARGET_MAGIC	0x534b5055u /* "UPKS" le */
 #define UPATCH_KPROBE_TARGET_VERSION	1u
 #define UPATCH_KPROBE_SYM_MAX		512u		/* KSYM_NAME_LEN */
@@ -303,5 +321,29 @@ struct upatch_kprobe_target {
 	__le32		syms_len;
 };
 
+/*
+ * One UPUF block ends the metadata of an upatch whose builder read its
+ * uprobe binaries beneath a uprobe root: one record for each program of
+ * a uprobe attach kind, in rising prog_idx order, with the size and the
+ * SHA-256 of the file the offsets were taken from. The target then
+ * attaches to every file at the path, on the host and in the root of a
+ * running container, that has this content, and to no other. Without
+ * the block the path names a file of the target host alone.
+ */
+struct upatch_uprobe_files {
+	__le32		magic;		/* UPATCH_UPROBE_FILE_MAGIC */
+	__le32		version;	/* UPATCH_UPROBE_FILE_VERSION */
+	__le32		nr_files;
+	__le32		reserved;
+};
+
+struct upatch_uprobe_file {
+	__le32		prog_idx;
+	__le32		reserved;
+	__le64		size;		/* 1 to UPATCH_UPROBE_FILE_SIZE_MAX */
+	__u8		sha256[UPATCH_PAYLOAD_HASH_LEN];
+};
+
+BUILD_BUG_ON(sizeof(struct upatch_uprobe_file) != 48);
 
 #endif /* SHIRUDO_UPATCH_H */

@@ -153,6 +153,18 @@ vendor's registry install beside the operator's; the index signature
 is still checked against the certificate the source was registered
 with.
 
+A Java upatch, or a runtime patch for Python, Node.js or PHP, has no
+loader: its signature is checked against the same
+certificates and its file written under ``/run/shirudo-java`` or
+``/run/shirudo-runtime``, root's and mode 0644, but without the seal
+LSM nothing keeps root from replacing that file or the environment that
+names it (:doc:`/upatches/write/runtime-patches`). Where ``/run`` is
+mounted ``noexec``, as on Ubuntu, ``init`` mounts a tmpfs, ``nosuid``
+and ``nodev``, on the empty ``/run/shirudo-runtime``, since PHP maps an
+extension's code from its file. Where SELinux runs, as on RHEL, the
+directory takes the type ``lib_t``, which confined services and
+containers read and map executable.
+
 The upatch tree
 ---------------
 
@@ -259,6 +271,28 @@ from Linux 6.5 on; before 6.5 the data goes through the socket's
 ``sendpage`` operation, which calls no LSM hook, so such a upatch
 loads on Debian 12, Amazon Linux 2023 and Alma 9 and never refuses
 anything there.
+
+Containers and devices after a load
+-----------------------------------
+
+``xdp`` and ``netfilter`` act on the devices and hooks of the caller's
+network namespace, so their loads, ``upatch reconcile`` and the
+``XdpCovered`` check of ``status`` run only in the initial one. The
+profile tells it by what the kernel fixes for that namespace alone: the
+network namespace cookie (``SO_NETNS_COOKIE``) 1, which it has up to
+Linux 6.17, or the inode ``NET_NS_INIT_INO`` it has from 6.17 on, and
+in RHEL 10 as a backport, read from ``/proc/self/ns/net`` and tied to
+the caller's socket by ``NS_GET_ID``. Linux 6.19's fixed ID 7 is not
+used: before 6.19 it is merely the seventh namespace's.
+
+The package installs ``shirudo-xdp-reconcile.timer`` and its udev rule
+on this profile too, but their service never runs here: it waits for
+the LSM link (``ConditionPathExists=/run/shirudo/bpffs/lsm_link``),
+which init does not attach on a stock kernel. A uprobe built with
+``--uprobe-root`` reaches a container started after the load, and an
+XDP upatch a device added after it, at the next ``shirudo upatch
+reconcile``: shirudo-agent runs one when it sees a container start.
+Without the agent, run it after you start a container.
 
 The BPF LSM
 -----------
@@ -407,7 +441,11 @@ Goals
        operator's keys signed
      - CMS signatures; the repository certificate from the signed config
        image; TLS 1.3
-     - Same signatures, index and tree checks and TLS. Root registers
+     - Same signatures, index and tree checks and TLS, against the CA
+       bundle of the distribution: the first that is there of
+       ``/etc/ssl/certs/ca-certificates.crt``,
+       ``/etc/pki/tls/certs/ca-bundle.crt``, ``/etc/ssl/ca-bundle.pem``
+       and ``/etc/ssl/cert.pem``. Root registers
        the repository certificate and the tree in ``/etc/shirudo``; a
        tree publication is checked against ``/etc/shirudo/keys``
        (`The upatch tree`_); no config images
@@ -505,8 +543,13 @@ Threats
    * - T13, reading or draining upatch state
      - Root can; unprivileged code cannot.
    * - T15, an unsigned Java agent
-     - Java upatches are verified against the same certificates; root
-       can still start a JVM with an agent of its own.
+     - Java upatches and runtime patches are verified against the same
+       certificates; root can still start a JVM or another runtime with
+       an agent of its own, or replace the installed file, which no seal
+       protects here.
+   * - T16, a container steering a uprobe
+     - As on the full profile: the signed size and SHA-256 decide which
+       files a uprobe built with ``--uprobe-root`` attaches to.
 
 Residual risks that weigh more here
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

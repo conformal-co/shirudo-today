@@ -44,11 +44,10 @@
 #include "util/config.h"
 #include "util/crypto.h"
 #include "util/eventlog.h"
-#include "util/elf_target.h"
 #include "util/format.h"
 #include "util/help.h"
 #include "util/io.h"
-#include "util/java_agent.h"
+#include "util/runtime_agent.h"
 #include "util/json.h"
 #include "util/kernel_abi.h"
 #include "util/identity.h"
@@ -71,6 +70,7 @@
 #include "util/upatch_pins.h"
 #include "util/upatch_resolve.h"
 #include "util/upatch_verify.h"
+#include "util/uprobe_target.h"
 #include "util/upatch_table.h"
 #include "util/version.h"
 #include "util/xdp.h"
@@ -606,7 +606,9 @@ static int cmd_upatch_info(int argc, const char **argv)
 	else
 		printf("  %-22s (none)\n", "Attach metadata:");
 	if (jar_len)
-		printf("  %-22s %u bytes\n", "Java agent jar:", jar_len);
+		printf("  %-22s %u bytes\n",
+		       u.hdr.type == UPATCH_TYPE_JAVA ? "Java agent jar:" :
+		       "Runtime patch:", jar_len);
 	if (unload_payload) {
 		printf("  %-22s ", "Unload payload:");
 		print_sha256_hex(unload_payload);
@@ -784,8 +786,8 @@ static int cmd_upatch_list(int argc, const char **argv)
 		hex_encode(u.hdr.payload_sha256, 32, payload_hex);
 		type = upatch_is_unload(&u) ? "unload" : "load";
 		payload_type = upatch_type_str(&u);
-		loaded = u.hdr.type == UPATCH_TYPE_JAVA ?
-			 java_agent_loaded(name) : upatch_is_loaded(name);
+		loaded = upatch_type_runtime(u.hdr.type) ?
+			 runtime_agent_loaded(name) : upatch_is_loaded(name);
 		upatch_close(&u);
 		if (loaded < 0) {
 			pr_err("upatch list: cannot read the pins of %s: %s",
@@ -1323,64 +1325,14 @@ static int prepare_uprobe_targets(struct prog_spec *specs,
 
 	for (i = 0; i < nr_progs; i++) {
 		struct prog_spec *spec = &specs[i];
-		__u8 build_id[UPATCH_BUILD_ID_MAX];
-		__u32 build_id_len = 0;
-		char proc_path[64];
-		struct stat opened_stat;
-		int path_fd, fd, ret;
+		int fd;
 
-		if (!kind_has_uprobe_target(spec->kind))
+		/* A file-bound uprobe finds its files when it attaches. */
+		if (!kind_has_uprobe_target(spec->kind) || spec->file_bound)
 			continue;
-		path_fd = open(spec->uprobe_path, O_PATH | O_CLOEXEC);
-		if (path_fd < 0)
-			return -errno;
-		if (fstat(path_fd, &spec->target_stat) != 0) {
-			ret = -errno;
-			close(path_fd);
-			return ret;
-		}
-		if (!S_ISREG(spec->target_stat.st_mode)) {
-			close(path_fd);
-			return -ESTALE;
-		}
-		if (strsprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d",
-			       path_fd) < 0) {
-			close(path_fd);
-			return -E2BIG;
-		}
-		fd = open(proc_path, O_RDONLY | O_CLOEXEC);
-		if (fd < 0) {
-			ret = -errno;
-			close(path_fd);
-			return ret;
-		}
-		close(path_fd);
-		if (fstat(fd, &opened_stat) != 0) {
-			ret = -errno;
-			close(fd);
-			return ret;
-		}
-		if (opened_stat.st_dev != spec->target_stat.st_dev ||
-		    opened_stat.st_ino != spec->target_stat.st_ino) {
-			close(fd);
-			return -ESTALE;
-		}
-		for (__u32 j = 0; j < spec->nr_uprobe_offsets; j++) {
-			if (spec->uprobe_offsets[j] >= (__u64)opened_stat.st_size) {
-				close(fd);
-				return -ERANGE;
-			}
-		}
-		ret = elf_build_id_fd(fd, build_id, &build_id_len);
-		if (ret) {
-			close(fd);
-			return ret == -EACCES || ret == -EPERM ? ret : -ESTALE;
-		}
-		if (build_id_len != spec->build_id_len ||
-		    memcmp(build_id, spec->build_id, build_id_len) != 0) {
-			close(fd);
-			return -ESTALE;
-		}
+		fd = uprobe_target_open_host(spec);
+		if (fd < 0)
+			return fd;
 		spec->target_fd = fd;
 	}
 	return 0;
@@ -1705,13 +1657,22 @@ static int mkdir_if_absent(const char *path, mode_t mode, bool *made)
 	return errno == EEXIST ? 0 : -errno;
 }
 
+/*
+ * A file-bound uprobe has a link for each file found, numbered by the
+ * file and not among the links of the other programs.
+ */
+static bool prog_has_one_link(const struct prog_spec *spec)
+{
+	return spec->role == UPATCH_PROG_ROLE_ATTACH && !spec->file_bound;
+}
+
 static void count_attach_progs(const struct prog_spec *specs,
 			       __u32 nr_progs, __u32 *out)
 {
 	__u32 i, n = 0;
 
 	for (i = 0; i < nr_progs; i++) {
-		if (specs[i].role == UPATCH_PROG_ROLE_ATTACH)
+		if (prog_has_one_link(&specs[i]))
 			n++;
 	}
 	*out = n;
@@ -1839,6 +1800,212 @@ static int attach_xdp_devices(int prog_fd, const struct prog_spec *spec,
 	return 0;
 }
 
+struct uprobe_attach {
+	int			prog_fd;
+	const char		*name;
+	__u32			index;
+	const struct prog_spec	*spec;
+	const struct uprobe_scan *look;		/* a scan before this one, or NULL */
+	__u32			covered;	/* files with a pinned link */
+	__u32			attached;	/* of those, by this pass */
+	__u32			failed;		/* files the link failed on */
+	int			err;		/* the first of those failures */
+	bool			full;		/* a file found past the limit */
+};
+
+static int count_uprobe_file(__u32 index, const char *pin, void *ctx)
+{
+	struct uprobe_attach *a = ctx;
+
+	if (index == a->index)
+		a->covered++;
+	return 0;
+}
+
+static int unpin_uprobe_file(__u32 index, const char *pin, void *ctx)
+{
+	const __u32 *of = ctx;
+
+	if (index == *of && unlink(pin) && errno != ENOENT)
+		return -errno;
+	return 0;
+}
+
+static bool uprobe_file_pinned(const struct uprobe_attach *a,
+			       const struct uprobe_file_id *id)
+{
+	char pin[PATH_MAX];
+
+	return !upatch_uprobe_file_pin(pin, sizeof(pin), a->name, a->index, id) &&
+	       !access(pin, F_OK);
+}
+
+/*
+ * A file with a link of the program was hashed when it got the link, and
+ * its id changes with its content, so it needs no hash; nor does one an
+ * earlier scan of the same pass judged.
+ */
+static enum uprobe_file_known uprobe_file_known(const struct uprobe_file_id *id,
+						void *ctx)
+{
+	const struct uprobe_attach *a = ctx;
+	const struct uprobe_judged *j;
+
+	if (uprobe_file_pinned(a, id))
+		return UPROBE_FILE_SIGNED;
+	j = a->look ? uprobe_judged_find(a->look, id) : NULL;
+	if (!j)
+		return UPROBE_FILE_UNKNOWN;
+	return j->is_signed ? UPROBE_FILE_SIGNED : UPROBE_FILE_OTHER;
+}
+
+/*
+ * The probe goes on the inode behind fd, the one whose content was
+ * hashed, whatever the path names by now, and the pin carries that
+ * inode's identity, so a file is attached once however many roots and
+ * passes find it. A link that fails does so for that file alone: it is
+ * counted and the scan goes on to the others.
+ */
+static int uprobe_attach_file(int fd, const struct uprobe_file_id *id, void *ctx)
+{
+	struct uprobe_attach *a = ctx;
+	struct prog_spec at = *a->spec;
+	char pin[PATH_MAX];
+	int link_fd, ret;
+
+	if (upatch_uprobe_file_pin(pin, sizeof(pin), a->name, a->index, id))
+		return -ENAMETOOLONG;
+	if (!access(pin, F_OK))
+		return 0;
+	if (a->covered >= UPROBE_TARGET_FILES_MAX) {
+		a->full = true;
+		return 0;
+	}
+	at.target_fd = fd;
+	link_fd = prog_attach_for_spec(a->prog_fd, &at);
+	if (link_fd >= 0) {
+		/* Unpinned, a closed link detaches. */
+		ret = link_matches_spec(link_fd, &at, 0);
+		if (!ret)
+			ret = obj_pin(link_fd, pin);
+		close(link_fd);
+	} else {
+		ret = link_fd;
+	}
+	if (ret == -EEXIST)
+		return 0;
+	if (ret) {
+		pr_warn("uprobe: upatch %s program %u: cannot attach to a file at %s: %s",
+			a->name, a->index, a->spec->uprobe_path, strerror(-ret));
+		if (!a->failed++)
+			a->err = ret;
+		return 0;
+	}
+	a->covered++;
+	a->attached++;
+	pr_audit("uprobe: upatch=%s program=%u attached file=%s pin=%s", a->name,
+		 a->index, a->spec->uprobe_path, pin);
+	return 0;
+}
+
+/*
+ * Attaches program index of name to each file with the signed content
+ * that has no link of it yet, in whatever root. 0 with *a and *scan
+ * filled in, the files a link failed on counted in a->failed, or the
+ * -errno of a scan that failed.
+ */
+static int uprobe_attach_files(struct uprobe_attach *a, struct uprobe_scan *scan)
+{
+	int ret;
+
+	a->covered = 0;
+	a->attached = 0;
+	a->failed = 0;
+	a->err = 0;
+	a->full = false;
+	ret = upatch_each_uprobe_file(a->name, count_uprobe_file, a);
+	if (!ret)
+		ret = uprobe_target_each(a->spec, "/proc", uprobe_file_known,
+					 uprobe_attach_file, a, scan);
+	if (ret)
+		return ret;
+	if (a->full)
+		pr_warn("uprobe: upatch %s program %u: more than %u files hold %s; the others are not covered",
+			a->name, a->index, UPROBE_TARGET_FILES_MAX,
+			a->spec->uprobe_path);
+	if (scan->truncated)
+		pr_warn("uprobe: upatch %s program %u: looked into %u roots, the limit; a file in a root past it is not covered",
+			a->name, a->index, scan->roots);
+	if (scan->crowded)
+		pr_warn("uprobe: upatch %s program %u: a container or user has more than %u roots or %u files with %s; its others are not covered",
+			a->name, a->index, UPROBE_OWNER_ROOTS_MAX,
+			UPROBE_OWNER_FILES_MAX, a->spec->uprobe_path);
+	return 0;
+}
+
+/*
+ * Links exist only per file, so the pin of the program is what keeps it
+ * loaded, also with no file yet: boot restore runs before any container
+ * does, and a file that is not there is a state, not a failed load. A
+ * load that died may have left links of the program it made;
+ * they go first, or their pins would pass for links of this one.
+ */
+static int pin_uprobe_prog(int prog_fd, const char *name, __u32 index,
+			   const struct prog_spec *spec, bool *made)
+{
+	struct uprobe_attach a = {
+		.prog_fd = prog_fd, .name = name, .index = index, .spec = spec,
+	};
+	struct uprobe_scan scan;
+	char pin[PATH_MAX];
+	int ret;
+
+	ret = upatch_each_uprobe_file(name, unpin_uprobe_file, &index);
+	if (ret)
+		return ret;
+	if (upatch_uprobe_prog_pin(pin, sizeof(pin), name, index))
+		return -ENAMETOOLONG;
+	ret = obj_repin(prog_fd, pin);
+	if (ret) {
+		pr_err("pin uprobe program %s: %s", pin, strerror(-ret));
+		return ret;
+	}
+	*made = true;
+	ret = uprobe_attach_files(&a, &scan);
+	uprobe_scan_release(&scan);
+	if (ret) {
+		pr_err("attach prog %u (%s %s:%s): %s", index,
+		       attach_kind_name(spec->kind), spec->uprobe_path,
+		       spec->target, strerror(-ret));
+		return ret;
+	}
+	/* The program is pinned: upatch reconcile tries those files again. */
+	if (a.failed)
+		pr_warn("upatch load: program %u (%s) could not be attached to %u file%s at %s; upatch reconcile tries again",
+			index, attach_kind_name(spec->kind), a.failed,
+			a.failed == 1 ? "" : "s", spec->uprobe_path);
+	if (a.covered)
+		pr_info("upatch load: program %u (%s) attached to %u file%s at %s",
+			index, attach_kind_name(spec->kind), a.covered,
+			a.covered == 1 ? "" : "s", spec->uprobe_path);
+	else
+		pr_info("upatch load: program %u (%s) waits for a file with the signed content at %s; upatch reconcile attaches it",
+			index, attach_kind_name(spec->kind), spec->uprobe_path);
+	return 0;
+}
+
+static void unpin_uprobe_prog(const char *name, __u32 index)
+{
+	char pin[PATH_MAX];
+
+	/* The failed load reports its own error; the next one starts clean. */
+	if (upatch_each_uprobe_file(name, unpin_uprobe_file, &index))
+		pr_warn("upatch %s: could not remove the uprobe links of program %u",
+			name, index);
+	if (!upatch_uprobe_prog_pin(pin, sizeof(pin), name, index))
+		unlink(pin);
+}
+
 /*
  * Serializers are pinned as programs for `upatch map`; the rest as links.
  * A failure unpins what this call pinned: the upatch is then neither
@@ -1954,6 +2121,12 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 				i, pin);
 			continue;
 		}
+		if (spec->file_bound) {
+			ret = pin_uprobe_prog(inner_fd, name, i, spec, &made[i]);
+			if (ret)
+				goto out;
+			continue;
+		}
 		attach_seen++;
 		if (spec->kind == UPATCH_ATTACH_XDP) {
 			ret = pin_xdp_prog(inner_fd, name, i);
@@ -2052,6 +2225,11 @@ out:
 		}
 		attach_seen = 0;
 		for (i = 0; i < nr_progs; i++) {
+			if (specs[i].file_bound) {
+				if (made[i])
+					unpin_uprobe_prog(name, i);
+				continue;
+			}
 			if (made[i] && specs[i].kind == UPATCH_ATTACH_XDP &&
 			    !upatch_xdp_prog_pin(pin, sizeof(pin), name, i))
 				unlink(pin);
@@ -3000,34 +3178,98 @@ static void signed_load_release(struct signed_load *sl)
 		close(sl->map_fd);
 }
 
-static int java_verify(const struct upatch *u, const char *label,
-		       struct op_report *rep)
+/* The step a report names for a runtime upatch's verify or install. */
+static const char *runtime_step(__u32 type, bool install)
 {
-	int ret = java_upatch_verify(u);
+	switch (type) {
+	case UPATCH_TYPE_JAVA:
+		return install ? "java_install" : "java_verify";
+	case UPATCH_TYPE_PYTHON:
+		return install ? "python_install" : "python_verify";
+	case UPATCH_TYPE_NODE:
+		return install ? "node_install" : "node_verify";
+	default:
+		return install ? "php_install" : "php_verify";
+	}
+}
+
+static int runtime_verify(const struct upatch *u, const char *label,
+			  struct op_report *rep)
+{
+	const char *display = runtime_type_display(u->hdr.type);
+	int ret = runtime_upatch_verify(u);
 
 	if (!ret)
 		return 0;
-	pr_err("upatch: %s: the Java upatch %s (%s)", label,
+	pr_err("upatch: %s: the %s upatch %s (%s)", label, display,
 	       ret == -EKEYREJECTED ? "is not signed by an enrolled key" :
 	       ret == -EBADMSG ? "is malformed or its payload digest differs" :
 	       "cannot be verified", strerror(-ret));
-	rep_fail(rep, "java_verify",
+	rep_fail(rep, runtime_step(u->hdr.type, false),
 		 ret == -EKEYREJECTED ? "signature_rejected" :
 		 ret == -EBADMSG ? "parser_rejected" : "unknown", -ret,
-		 "Java upatch verification failed");
+		 u->hdr.type == UPATCH_TYPE_JAVA ?
+		 "Java upatch verification failed" :
+		 "runtime upatch verification failed");
 	return 1;
 }
 
+/* What runtime_agent_check() refused the payload of name for. */
+static void runtime_refused(const struct upatch *u, const char *name, int err,
+			    struct op_report *rep)
+{
+	const char *why;
+
+	switch (err) {
+	case -ENOTUNIQ:
+		why = "its name is the loader name of another runtime";
+		break;
+	case -EBADMSG:
+		why = "its archive is no canonical tar";
+		break;
+	case -EFBIG:
+		why = "its archive has more members than a runtime patch holds";
+		break;
+	case -ENOENT:
+		why = "its loader archive lacks the file its runtime is pointed at";
+		break;
+	default:
+		why = "its type or its name is none of a runtime patch";
+		break;
+	}
+	pr_err("upatch load: %s is not a %s upatch shirudo installs: %s",
+	       name, runtime_type_display(u->hdr.type), why);
+	rep_fail(rep, runtime_step(u->hdr.type, true), "parser_rejected", -err,
+		 why);
+}
+
+/* What a runtime upatch's install failed with, for the operator. */
+static void runtime_install_failed(const struct upatch *u, const char *name,
+				   int err, struct op_report *rep)
+{
+	if (u->hdr.type == UPATCH_TYPE_JAVA) {
+		pr_err("upatch load: cannot install the jar of %s: %s", name,
+		       strerror(-err));
+		rep_fail(rep, "java_install", "unknown", -err,
+			 "cannot install the jar");
+		return;
+	}
+	pr_err("upatch load: cannot install the %s runtime patch %s: %s; what was installed before is left as it was",
+	       runtime_type_display(u->hdr.type), name, strerror(-err));
+	rep_fail(rep, runtime_step(u->hdr.type, true), "unknown", -err,
+		 "cannot install the runtime patch");
+}
+
 /*
- * A Java upatch has no loader for the kernel to verify: its signature
+ * A runtime upatch has no loader for the kernel to verify: its signature
  * is checked here, against the keys the .bpf keyring holds, and a load
- * installs its jar, sealed, from the bytes checked.
+ * installs its payload, sealed, from the bytes checked.
  */
-static int java_apply(const struct upatch *u, const char *label,
-		      bool verify_only, struct op_report *rep)
+static int runtime_apply(const struct upatch *u, const char *label,
+			 bool verify_only, struct op_report *rep)
 {
 	char name[UPATCH_NAME_MAX + 1];
-	const void *jar;
+	const void *payload;
 	__u32 len;
 	int ret;
 
@@ -3046,20 +3288,27 @@ static int java_apply(const struct upatch *u, const char *label,
 			 "unsafe upatch name");
 		return 1;
 	}
-	if (java_verify(u, label, rep))
+	if (runtime_verify(u, label, rep))
 		return 1;
 	if (verify_only)
 		return 0;
-	jar = upatch_signed_jar(u, &len);
-	ret = java_agent_install(name, jar, len);
+	payload = upatch_signed_jar(u, &len);
+	ret = runtime_agent_check(u->hdr.type, name, payload, len);
 	if (ret) {
-		pr_err("upatch load: cannot install the jar of %s: %s", name,
-		       strerror(-ret));
-		rep_fail(rep, "java_install", "unknown", -ret,
-			 "cannot install the jar");
+		runtime_refused(u, name, ret, rep);
 		return 1;
 	}
-	pr_audit("upatch load: %s installed, Java agent %u bytes", name, len);
+	ret = runtime_agent_install(u->hdr.type, name, payload, len);
+	if (ret) {
+		runtime_install_failed(u, name, ret, rep);
+		return 1;
+	}
+	if (u->hdr.type == UPATCH_TYPE_JAVA)
+		pr_audit("upatch load: %s installed, Java agent %u bytes",
+			 name, len);
+	else
+		pr_audit("upatch load: %s installed, %s runtime patch %u bytes",
+			 name, runtime_type_display(u->hdr.type), len);
 	return 0;
 }
 
@@ -3068,7 +3317,7 @@ static int java_apply(const struct upatch *u, const char *label,
  * Load and run the signed loader of u, which the caller read once and
  * closes: the name the signature covers, the loader the kernel verifies
  * and what the caller then measures and archives are all those bytes.
- * label names them in messages. A Java upatch takes java_apply().
+ * label names them in messages. A runtime upatch takes runtime_apply().
  */
 static int upatch_apply(struct upatch *u, const char *label, bool verify_only,
 			struct op_report *rep)
@@ -3087,8 +3336,8 @@ static int upatch_apply(struct upatch *u, const char *label, bool verify_only,
 	};
 	int ret;
 
-	if (u->hdr.type == UPATCH_TYPE_JAVA)
-		return java_apply(u, label, verify_only, rep);
+	if (upatch_type_runtime(u->hdr.type))
+		return runtime_apply(u, label, verify_only, rep);
 	sl.vlog = xmalloc(VERIFIER_LOG_MAX);
 	if (!sl.vlog) {
 		rep_fail(rep, "parse", "unknown", ENOMEM, "out of memory");
@@ -3620,31 +3869,32 @@ static int read_upatch(const char *src, int fd, __u8 **buf, size_t *len,
 }
 
 /*
- * A failure here leaves the jars or the options a JVM started next reads
- * out of step with the agents loaded, which the next upatch command and
- * init bring back in line. It refuses nothing: a jar it keeps by mistake
- * belongs to no archive, and one it cannot account for it keeps.
+ * A failure here leaves the files or the environment a runtime started
+ * next reads out of step with the agents loaded, which the next upatch
+ * command and init bring back in line. It refuses nothing: a file it
+ * keeps by mistake belongs to no archive, and one it cannot account for
+ * it keeps.
  */
-static void java_options_sync(const char *op)
+static void runtime_env_sync(const char *op)
 {
-	int ret = java_agents_sync();
+	int ret = runtime_agents_sync();
 
 	if (ret)
-		pr_warn("upatch %s: cannot update %s: %s; JVMs started now do not see the change",
+		pr_warn("upatch %s: cannot update %s: %s; JVMs and runtimes started now do not see the change",
 			op, JAVA_ENV_PATH, strerror(-ret));
 }
 
 /*
- * Take a load the register did not record back out: pins or jar, then
- * archive. A Java upatch has no pins and a BPF one no jar.
+ * Take a load the register did not record back out: pins or runtime
+ * file, then archive. A runtime upatch has no pins and a BPF one no file.
  */
 static int undo_load(const char *name, __u32 type)
 {
 	char persisted[PATH_MAX];
 	int ret;
 
-	ret = type == UPATCH_TYPE_JAVA ? java_agent_retire(name) :
-					 remove_pin_dir(name);
+	ret = upatch_type_runtime(type) ? runtime_agent_retire(type, name) :
+					  remove_pin_dir(name);
 	if (!ret && strsprintf(persisted, sizeof(persisted), "%s/%s.upatch",
 			       UPATCHES_DIR, name) >= 0 &&
 	    unlink(persisted) != 0 && errno != ENOENT)
@@ -3743,7 +3993,7 @@ static int undo_unmeasured(struct op_report *rep, const char *op)
 	if (ret >= 0)
 		ret = failed;
 	if (!ret) {
-		java_options_sync(op);
+		runtime_env_sync(op);
 		return 0;
 	}
 	pr_err("upatch %s: cannot undo what this boot's records do not cover: %s; refused",
@@ -3891,8 +4141,8 @@ static int upatch_load(const struct load_args *args, int fd)
 			 "chain extend failed; the load was undone");
 		goto done;
 	}
-	if (u.hdr.type == UPATCH_TYPE_JAVA)
-		java_options_sync("load");
+	if (upatch_type_runtime(u.hdr.type))
+		runtime_env_sync("load");
 	rep.ok = true;
 	rep.phase = "done";
 	rep.tpm_present = rep.chain_after[0] != '\0';
@@ -3925,14 +4175,15 @@ static int cmd_upatch_load(int argc, const char **argv)
 }
 
 /*
- * The unload of a Java upatch, under the register lock and past the
- * directive's verification: the archive must be the Java load the
- * directive names, then the event, then the jar and the archive go and
- * the options follow. 0 on success, 1 refused or failed.
+ * The unload of a runtime upatch, under the register lock and past the
+ * directive's verification: the archive must be the load of the
+ * directive's type it names, then the event, then the file and the
+ * archive go and the environment follows. 0 on success, 1 refused or
+ * failed.
  */
-static int java_unload_locked(const char *name,
-			      const __u8 payload[UPATCH_PAYLOAD_HASH_LEN],
-			      const char *persisted, struct op_report *rep)
+static int runtime_unload_locked(const char *name, __u32 dtype,
+				 const __u8 payload[UPATCH_PAYLOAD_HASH_LEN],
+				 const char *persisted, struct op_report *rep)
 {
 	struct upatch archived;
 	__u32 type;
@@ -3941,7 +4192,7 @@ static int java_unload_locked(const char *name,
 	err = upatch_archive_verify(name, payload, &archived);
 	if (err == -ESTALE && access(persisted, F_OK)) {
 		pr_info("upatch unload: %s already unloaded (no archive)", name);
-		java_options_sync("unload");
+		runtime_env_sync("unload");
 		rep->ok = true;
 		rep->category = "already_unloaded";
 		strscpy_literal(rep->message, "already unloaded");
@@ -3950,18 +4201,19 @@ static int java_unload_locked(const char *name,
 	if (!err) {
 		type = archived.hdr.type;
 		upatch_close(&archived);
-		if (type != UPATCH_TYPE_JAVA)
+		if (type != dtype)
 			err = -ESTALE;
 	}
 	if (err) {
-		pr_err("upatch unload: payload_mismatch, %s is not the Java "
-		       "upatch the directive expects; refused", persisted);
+		pr_err("upatch unload: payload_mismatch, %s is not the %s "
+		       "upatch the directive expects; refused", persisted,
+		       runtime_type_display(dtype));
 		rep_fail(rep, "pin", "payload_mismatch",
 			 err == -ESTALE ? EPERM : -err,
 			 "archived payload does not match directive");
 		return 1;
 	}
-	err = upatch_chain_event_locked(UPATCH_TYPE_JAVA, false, "unload",
+	err = upatch_chain_event_locked(dtype, false, "unload",
 					name, payload, NULL, rep->chain_after,
 					NULL);
 	if (err) {
@@ -3969,7 +4221,7 @@ static int java_unload_locked(const char *name,
 			 err, "chain extend failed; nothing removed");
 		return 1;
 	}
-	err = java_agent_retire(name);
+	err = runtime_agent_retire(dtype, name);
 	if (!err && unlink(persisted) && errno != ENOENT)
 		err = -errno;
 	if (err) {
@@ -3979,7 +4231,7 @@ static int java_unload_locked(const char *name,
 			 "removal failed after the event was measured");
 		return 1;
 	}
-	java_options_sync("unload");
+	runtime_env_sync("unload");
 	pr_info("upatch unload: %s removed", name);
 	rep->ok = true;
 	rep->phase = "done";
@@ -4086,8 +4338,9 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 		pr_err("upatch unload: signature verification failed; refusing");
 		goto done;
 	}
-	if (u.hdr.type == UPATCH_TYPE_JAVA) {
-		ret = java_unload_locked(name, payload, persisted, &rep);
+	if (upatch_type_runtime(u.hdr.type)) {
+		ret = runtime_unload_locked(name, u.hdr.type, payload,
+					    persisted, &rep);
 		goto done;
 	}
 
@@ -4141,7 +4394,7 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 
 		err = upatch_archive_verify(name, payload, &archived);
 		if (!err) {
-			/* Only its own signed directive unloads a Java upatch. */
+			/* Only its own signed directive unloads a runtime upatch. */
 			if (archived.hdr.type != UPATCH_TYPE_BPF)
 				err = -ESTALE;
 			upatch_close(&archived);
@@ -4221,18 +4474,18 @@ done:
 }
 
 /*
- * 1 when name runs: its pins, or the jar of its Java archive installed as
- * archived. A Java archive whose jar is missing or another is purged as an
- * archive alone, as a BPF one without pins is.
+ * 1 when name runs: its pins, or the file of its runtime archive installed
+ * as archived. A runtime archive whose file is missing or another is
+ * purged as an archive alone, as a BPF one without pins is.
  */
 static int purge_is_loaded(const char *name, __u32 type)
 {
 	__u8 payload[UPATCH_PAYLOAD_HASH_LEN];
 	int ret;
 
-	if (type != UPATCH_TYPE_JAVA)
+	if (!upatch_type_runtime(type))
 		return upatch_pinned(name);
-	ret = java_agent_payload(name, payload);
+	ret = runtime_agent_payload(name, payload);
 	if (ret == -ESTALE || ret == -ENOENT)
 		return 0;
 	return ret ? ret : 1;
@@ -4292,23 +4545,13 @@ int upatch_purge_check(const char *name)
 
 /*
  * 1 when something may run under a name whose archive does not say what
- * it is: its pin directory, or a jar. A reboot takes both away.
+ * it is: its pin directory, or a runtime file. A reboot takes both away.
  */
 static int purge_name_runs(const char *name)
 {
-	char jar[PATH_MAX];
-	struct stat st;
-	int ret;
+	int ret = upatch_pinned(name);
 
-	ret = upatch_pinned(name);
-	if (ret)
-		return ret;
-	ret = java_agent_path(name, jar, sizeof(jar));
-	if (ret)
-		return ret;
-	if (!lstat(jar, &st))
-		return 1;
-	return errno == ENOENT ? 0 : -errno;
+	return ret ? ret : runtime_agent_present(name);
 }
 
 /*
@@ -4363,8 +4606,8 @@ static int upatch_purge_locked(const char *name, const struct cert *signer,
 						payload, reason, NULL, NULL);
 		if (ret)
 			return ret;
-		ret = type == UPATCH_TYPE_JAVA ? java_agent_retire(name) :
-						 remove_pin_dir(name);
+		ret = upatch_type_runtime(type) ?
+		      runtime_agent_retire(type, name) : remove_pin_dir(name);
 		if (ret) {
 			pr_err("upatch purge: measured, but failed to remove "
 			       "%s: %s", name, strerror(-ret));
@@ -4376,8 +4619,8 @@ static int upatch_purge_locked(const char *name, const struct cert *signer,
 		       strerror(errno));
 		return -errno;
 	}
-	if (type == UPATCH_TYPE_JAVA)
-		java_options_sync("purge");
+	if (upatch_type_runtime(type))
+		runtime_env_sync("purge");
 	pr_audit("upatch purge: name=%s reason=%s %s", name, reason,
 		 loaded ? "detached" : "archive_only");
 	return loaded ? 1 : 0;
@@ -5236,8 +5479,11 @@ static const struct help upatch_reconcile_help = {
 	.usage   = "shirudo upatch reconcile [--report=<path>]",
 	.summary = "Attach each loaded XDP upatch to the devices its signed "
 		   "classes select\nand that it is not attached to yet, and "
-		   "remove the pins of devices that\nare gone. One pass; udev "
-		   "and a timer run it.",
+		   "remove the pins of devices that\nare gone; attach each "
+		   "loaded uprobe that is bound to a file's content\nto the "
+		   "files with that content it is not attached to yet, on the "
+		   "host\nand in running containers. One pass; udev and a "
+		   "timer run it.",
 	.sections   = upatch_reconcile_sections,
 	.n_sections = ARRAY_SIZE(upatch_reconcile_sections),
 };
@@ -5282,6 +5528,19 @@ static int reconcile_read(struct xdp_work *w)
 	return upatch_archive_specs(w->name, w->payload, &w->u, &w->specs);
 }
 
+/* A pass that stops says why on standard error, not only in --report. */
+static int reconcile_stop(struct op_report *rep, const char *phase,
+			  const char *cat, int err, const char *msg)
+{
+	if (err)
+		pr_err("upatch reconcile: %s (%s): %s", msg, cat,
+		       strerror(err < 0 ? -err : err));
+	else
+		pr_err("upatch reconcile: %s (%s)", msg, cat);
+	rep_fail(rep, phase, cat, err, msg);
+	return 1;
+}
+
 static int reconcile_fail_verify(const char *name, int err,
 				 struct op_report *rep)
 {
@@ -5323,11 +5582,9 @@ static int reconcile_open(struct xdp_work *w, bool *skip,
 	if (!reconcile_read(w))
 		return 0;
 	lock = eventlog_lock();
-	if (lock < 0) {
-		rep_fail(rep, "pre_flight", "tpm_error", lock,
-			 "cannot take the register lock");
-		return 1;
-	}
+	if (lock < 0)
+		return reconcile_stop(rep, "pre_flight", "tpm_error", lock,
+				      "cannot take the register lock");
 	ret = pin_is_measured(w->name, w->payload, &held);
 	if (ret) {
 		eventlog_unlock(lock);
@@ -5358,26 +5615,21 @@ static int collect_one(const char *name, void *ctx)
 	int ret;
 
 	ret = upatch_pins_read(name, &pins);
-	if (ret && ret != -ENOENT) {
-		rep_fail(c->rep, "pre_flight", "unknown", -ret,
-			 "cannot read the pins of an upatch");
-		return 1;
-	}
-	if (ret || !pins.nr_xdp_progs)
+	if (ret && ret != -ENOENT)
+		return reconcile_stop(c->rep, "pre_flight", "unknown", -ret,
+				      "cannot read the pins of an upatch");
+	if (ret || (!pins.nr_xdp_progs && !pins.nr_uprobe_progs))
 		return 0;
 	grown = xreallocarray(c->work, c->nr, c->nr + 1, sizeof(*c->work));
-	if (!grown) {
-		rep_fail(c->rep, "pre_flight", "unknown", ENOMEM, "out of memory");
-		return 1;
-	}
+	if (!grown)
+		return reconcile_stop(c->rep, "pre_flight", "unknown", ENOMEM,
+				      "out of memory");
 	c->work = grown;
 	w = &c->work[c->nr];
 	memset(w, 0, sizeof(*w));
-	if (strscpy(w->name, name, sizeof(w->name)) < 0) {
-		rep_fail(c->rep, "pre_flight", "unknown", ENAMETOOLONG,
-			 "upatch name too long");
-		return 1;
-	}
+	if (strscpy(w->name, name, sizeof(w->name)) < 0)
+		return reconcile_stop(c->rep, "pre_flight", "unknown",
+				      ENAMETOOLONG, "upatch name too long");
 	ret = reconcile_open(w, &skip, c->rep);
 	if (!ret && !skip)
 		c->nr++;
@@ -5393,11 +5645,9 @@ static int reconcile_collect(struct xdp_work **out, size_t *count,
 	*out = NULL;
 	*count = 0;
 	ret = upatch_each_pinned(collect_one, &c);
-	if (ret < 0) {
-		rep_fail(rep, "pre_flight", "unknown", -ret,
-			 "cannot read the pin directory");
-		ret = 1;
-	}
+	if (ret < 0)
+		ret = reconcile_stop(rep, "pre_flight", "unknown", -ret,
+				     "cannot read the pin directory");
 	if (ret) {
 		xdp_work_free(c.work, c.nr);
 		return ret;
@@ -5452,24 +5702,23 @@ static int reconcile_attach(int prog_fd, const char *name,
 
 	if (*next == UINT32_MAX ||
 	    upatch_pin_path(dir, sizeof(dir), name, NULL) ||
-	    upatch_link_pin(pin, sizeof(pin), dir, *next)) {
-		rep_fail(rep, "link_create", "unknown", ENAMETOOLONG,
-			 "no pin name left for the link");
-		return 1;
-	}
+	    upatch_link_pin(pin, sizeof(pin), dir, *next))
+		return reconcile_stop(rep, "link_create", "unknown",
+				      ENAMETOOLONG,
+				      "no pin name left for the link");
 	ret = xdp_attach_one(prog_fd, spec, dev, pin);
 	if (!ret) {
 		(*next)++;
 		pr_audit("XDP: upatch=%s attached device=%s ifindex=%u class=%u",
 			 name, dev->name, dev->ifindex, xdp_device_class(dev));
 	} else if (ret == -EACCES || ret == -EPERM) {
-		rep_fail(rep, "link_create", "lsm_denied", ret,
-			 "the guards refused the XDP link");
-		return 1;
+		return reconcile_stop(rep, "link_create", "lsm_denied", ret,
+				      "the guards refused the XDP link");
 	} else if (ret == XDP_ERR_LINK_SCOPE) {
-		rep_fail(rep, "link_create", "attach_scope_mismatch",
-			 xdp_attach_errno(ret), xdp_attach_strerror(ret));
-		return 1;
+		return reconcile_stop(rep, "link_create",
+				      "attach_scope_mismatch",
+				      xdp_attach_errno(ret),
+				      xdp_attach_strerror(ret));
 	} else if (ret != XDP_ERR_NO_NATIVE && ret != XDP_ERR_OCCUPIED &&
 		   !xdp_attach_skippable(ret, dev)) {
 		pr_warn("XDP: upatch %s: attach %s (ifindex %u): %s", name,
@@ -5534,8 +5783,178 @@ static int reconcile_walk(const struct xdp_work *w,
 	return reconcile_prog_failed(w->name, ret, rep);
 }
 
+struct uprobe_gone {
+	const char		*name;
+	__u32			index;
+	const struct uprobe_scan *scan;	/* a whole one, not truncated */
+	bool			remove;		/* or only tell there is one */
+	int			grant;
+	__u32			removed;
+};
+
+/*
+ * A link of the program on a file that no root holds any more, or holds
+ * changed, keeps an inode no process maps and counts against the files
+ * the program may be on, so it goes. The scan found every file it did
+ * not pass over, a covered one too, which it judged by its pin.
+ */
+static int uprobe_gone_file(__u32 index, const char *pin, void *ctx)
+{
+	struct uprobe_gone *g = ctx;
+	const struct uprobe_judged *j;
+	struct uprobe_file_id id;
+
+	if (index != g->index || upatch_uprobe_file_id(pin, &id))
+		return 0;
+	j = uprobe_judged_find(g->scan, &id);
+	if (j && j->is_signed)
+		return 0;
+	if (!g->remove)
+		return 1;
+	if (g->grant < 0) {
+		g->grant = pin_grant_open(g->name);
+		if (g->grant < 0)
+			return g->grant;
+	}
+	if (unlink(pin) && errno != ENOENT)
+		return -errno;
+	g->removed++;
+	pr_audit("uprobe: upatch=%s program=%u detached pin=%s, no root holds its file",
+		 g->name, g->index, pin);
+	return 0;
+}
+
+/* Removes the links of program index whose file scan did not find. */
+static int uprobe_unlink_gone(const char *name, __u32 index,
+			      const struct uprobe_scan *scan, __u32 *removed)
+{
+	struct uprobe_gone g = {
+		.name = name, .index = index, .scan = scan, .remove = true,
+		.grant = -1,
+	};
+	int ret;
+
+	ret = upatch_each_uprobe_file(name, uprobe_gone_file, &g);
+	pin_grant_close(&g.grant);
+	*removed = g.removed;
+	return ret;
+}
+
+/*
+ * Whether a file-bound uprobe of w has a file with the signed content
+ * and no link of the program on it, or a link on a file no root holds,
+ * read without the register lock; what each scan judged stays in looks,
+ * one per program, for the pass under the lock. Any doubt, a failed or
+ * truncated scan included, says yes: reconcile_apply() looks again
+ * under the lock and reports what it finds.
+ */
+static bool uprobe_files_needed(const struct xdp_work *w,
+				struct uprobe_scan *looks)
+{
+	bool needed = false;
+	__u32 i, j;
+
+	for (i = 0; i < w->u.hdr.nr_progs; i++) {
+		struct uprobe_attach a = { .name = w->name, .index = i };
+		struct uprobe_scan *look = &looks[i];
+
+		if (!w->specs[i].file_bound)
+			continue;
+		if (uprobe_target_each(&w->specs[i], "/proc", uprobe_file_known,
+				       NULL, &a, look) || look->truncated)
+			needed = true;
+		for (j = 0; j < look->nr_judged && !needed; j++)
+			needed = look->judged[j].is_signed &&
+				 !uprobe_file_pinned(&a, &look->judged[j].id);
+		if (!needed) {
+			struct uprobe_gone g = {
+				.name = w->name, .index = i, .scan = look,
+			};
+
+			needed = upatch_each_uprobe_file(w->name, uprobe_gone_file,
+							 &g) != 0;
+		}
+	}
+	return needed;
+}
+
+static const char *uprobe_link_category(int err)
+{
+	if (err == -EACCES || err == -EPERM)
+		return "lsm_denied";
+	return err == -EXDEV ? "attach_scope_mismatch" : "unknown";
+}
+
+/*
+ * A file-bound uprobe goes on each file with the signed content that
+ * has appeared since the load or the last pass: a container that
+ * started, an image with the binary in another layer. A file it is on
+ * already is found by its pin and left alone, and after a whole scan a
+ * link on a file no root holds goes. The register lock this runs under
+ * keeps a load or an unload of the upatch from changing its pins
+ * meanwhile.
+ */
+static int reconcile_uprobe_files(const struct xdp_work *w,
+				  const struct uprobe_scan *looks,
+				  struct op_report *rep)
+{
+	__u32 i;
+
+	for (i = 0; i < w->u.hdr.nr_progs; i++) {
+		struct uprobe_attach a = {
+			.name = w->name, .index = i, .spec = &w->specs[i],
+			.look = &looks[i],
+		};
+		__u32 prog_id, removed = 0;
+		struct uprobe_scan scan;
+		int ret, gone = 0;
+
+		if (!w->specs[i].file_bound)
+			continue;
+		a.prog_fd = upatch_uprobe_prog_open(w->name, i, &prog_id);
+		if (a.prog_fd < 0) {
+			pr_err("upatch reconcile: a uprobe program of %s: %s",
+			       w->name, strerror(-a.prog_fd));
+			rep_fail(rep, "pre_flight", cat_from_pin_errno(-a.prog_fd),
+				 a.prog_fd, "cannot open a uprobe program pin");
+			return 1;
+		}
+		ret = uprobe_attach_files(&a, &scan);
+		close(a.prog_fd);
+		if (!ret && !scan.truncated)
+			gone = uprobe_unlink_gone(w->name, i, &scan, &removed);
+		uprobe_scan_release(&scan);
+		if (ret) {
+			pr_err("upatch reconcile: uprobe program %u of %s at %s: %s",
+			       i, w->name, w->specs[i].uprobe_path, strerror(-ret));
+			rep_fail(rep, "link_create", uprobe_link_category(ret),
+				 ret, "cannot attach a uprobe to its file");
+			return 1;
+		}
+		if (removed)
+			pr_info("uprobe: upatch %s program %u: removed %u link%s of files no root holds",
+				w->name, i, removed, removed == 1 ? "" : "s");
+		if (gone) {
+			pr_err("upatch reconcile: cannot remove a link of uprobe program %u of %s: %s",
+			       i, w->name, strerror(-gone));
+			rep_fail(rep, "link_create", uprobe_link_category(gone),
+				 gone, "cannot remove a uprobe link");
+		}
+		/* The pass goes on, and fails once every upatch had its turn. */
+		if (a.failed) {
+			pr_err("upatch reconcile: uprobe program %u of %s could not be attached to %u file%s at %s: %s",
+			       i, w->name, a.failed, a.failed == 1 ? "" : "s",
+			       w->specs[i].uprobe_path, strerror(-a.err));
+			rep_fail(rep, "link_create", uprobe_link_category(a.err),
+				 a.err, "cannot attach a uprobe to a file");
+		}
+	}
+	return 0;
+}
+
 static int reconcile_apply(const struct xdp_work *w,
 			   const struct xdp_device *devices, size_t count,
+			   const struct uprobe_scan *looks,
 			   struct op_report *rep)
 {
 	struct link_scan scan = { .name = w->name, .collect = true };
@@ -5545,11 +5964,9 @@ static int reconcile_apply(const struct xdp_work *w,
 	int lock, ret;
 
 	lock = eventlog_lock();
-	if (lock < 0) {
-		rep_fail(rep, "pre_flight", "tpm_error", lock,
-			 "cannot take the register lock");
-		return 1;
-	}
+	if (lock < 0)
+		return reconcile_stop(rep, "pre_flight", "tpm_error", lock,
+				      "cannot take the register lock");
 	ret = pin_is_measured(w->name, payload, &held);
 	if (ret) {
 		ret = reconcile_records_failed(ret, rep);
@@ -5565,12 +5982,15 @@ static int reconcile_apply(const struct xdp_work *w,
 	upatch_close(&again);
 	ret = upatch_each_link_info(w->name, scan_link, &scan);
 	if (ret) {
-		rep_fail(rep, "link_create", ret == -EACCES || ret == -EPERM ?
-			 "lsm_denied" : "unknown", ret, "cannot read the links");
-		ret = 1;
+		ret = reconcile_stop(rep, "link_create",
+				     ret == -EACCES || ret == -EPERM ?
+				     "lsm_denied" : "unknown", ret,
+				     "cannot read the links");
 		goto out;
 	}
 	ret = reconcile_walk(w, devices, count, &scan.next, &needed, rep);
+	if (!ret)
+		ret = reconcile_uprobe_files(w, looks, rep);
 out:
 	eventlog_unlock(lock);
 	return ret;
@@ -5580,28 +6000,30 @@ out:
 /* No LSM link or keyring: a register this boot says init has run. */
 static int reconcile_preflight(struct op_report *rep)
 {
-	if (netns_initial() || !chain_bound()) {
-		rep_fail(rep, "pre_flight", "not_initialized", 0,
-			 "init has not run, or not in the initial network namespace");
-		return 1;
-	}
+	int ret = netns_initial();
+
+	if (ret)
+		return reconcile_stop(rep, "pre_flight", "not_initialized",
+				      ret == -EXDEV ? 0 : ret,
+				      "not in the initial network namespace");
+	if (!chain_bound())
+		return reconcile_stop(rep, "pre_flight", "not_initialized", 0,
+				      "init has not run this boot");
 	return 0;
 }
 #else
 static int reconcile_preflight(struct op_report *rep)
 {
 	key_serial_t keyring, serial;
+	int ret = netns_initial();
 
-	if (netns_initial()) {
-		rep_fail(rep, "pre_flight", "not_initialized", 0,
-			 "not in the initial network namespace");
-		return 1;
-	}
-	if (!path_exists(LSM_LINK_PIN) || path_exists(eventlog_pending_path())) {
-		rep_fail(rep, "pre_flight", "not_initialized", 0,
-			 "init has not finished on the root file system");
-		return 1;
-	}
+	if (ret)
+		return reconcile_stop(rep, "pre_flight", "not_initialized",
+				      ret == -EXDEV ? 0 : ret,
+				      "not in the initial network namespace");
+	if (!path_exists(LSM_LINK_PIN) || path_exists(eventlog_pending_path()))
+		return reconcile_stop(rep, "pre_flight", "not_initialized", 0,
+				      "init has not finished on the root file system");
 	return trust_anchor_keyring(&keyring, &serial, rep) ? 1 : 0;
 }
 #endif
@@ -5610,8 +6032,11 @@ static int reconcile_upatch(const struct xdp_work *w,
 			    const struct xdp_device *devices, size_t count,
 			    struct op_report *rep)
 {
+	__u32 nr_progs = w->u.hdr.nr_progs, i;
 	struct link_scan scan = {};
+	struct uprobe_scan *looks;
 	bool needed = false;
+	int ret = 0;
 
 	/*
 	 * Without the register lock a missing pin may be an unload or an
@@ -5622,9 +6047,32 @@ static int reconcile_upatch(const struct xdp_work *w,
 		needed = true;
 	else if (reconcile_walk(w, devices, count, NULL, &needed, rep))
 		return 1;
-	if (!needed && !scan.dead)
-		return 0;
-	return reconcile_apply(w, devices, count, rep);
+	looks = xcalloc(nr_progs, sizeof(*looks));
+	if (!looks)
+		return reconcile_stop(rep, "pre_flight", "unknown", ENOMEM,
+				      "out of memory");
+	if (uprobe_files_needed(w, looks))
+		needed = true;
+	if (needed || scan.dead)
+		ret = reconcile_apply(w, devices, count, looks, rep);
+	for (i = 0; i < nr_progs; i++)
+		uprobe_scan_release(&looks[i]);
+	xfree(looks, size_mul(nr_progs, sizeof(*looks)));
+	return ret;
+}
+
+static bool work_has_xdp(const struct xdp_work *work, size_t count)
+{
+	size_t n;
+	__u32 i;
+
+	for (n = 0; n < count; n++) {
+		for (i = 0; i < work[n].u.hdr.nr_progs; i++) {
+			if (work[n].specs[i].kind == UPATCH_ATTACH_XDP)
+				return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -5660,12 +6108,12 @@ static int cmd_upatch_reconcile(int argc, const char **argv)
 	if (reconcile_preflight(&rep) ||
 	    reconcile_collect(&work, &nr_work, &rep))
 		goto done;
-	if (nr_work) {
+	if (work_has_xdp(work, nr_work)) {
 		int err = xdp_devices_read(&devices, &nr_devices);
 
 		if (err) {
-			rep_fail(&rep, "pre_flight", "unknown", err,
-				 "cannot read the interfaces");
+			reconcile_stop(&rep, "pre_flight", "unknown", err,
+				       "cannot read the interfaces");
 			goto done;
 		}
 		xdp_devices_warn_unclassified(devices, nr_devices);
@@ -5673,8 +6121,9 @@ static int cmd_upatch_reconcile(int argc, const char **argv)
 	for (n = 0; n < nr_work; n++)
 		if (reconcile_upatch(&work[n], devices, nr_devices, &rep))
 			goto done;
-	rep.ok = true;
-	ret = 0;
+	/* A uprobe that failed on a file has set the report. */
+	rep.ok = !rep.category;
+	ret = rep.ok ? 0 : 1;
 done:
 	xfree(devices, size_mul(nr_devices, sizeof(*devices)));
 	xdp_work_free(work, nr_work);
@@ -5691,7 +6140,7 @@ static const struct help_item upatch_subcmds[] = {
 	{ "info",   "describe a .upatch file (any host; offline, no kernel state)" },
 	{ "get",    "dump source of a loaded upatch from the target kernel (BTF line_info)" },
 	{ "map",    "read pinned map contents (target-only; BTF type-aware)" },
-	{ "reconcile", "attach loaded XDP upatches to devices that appeared later (target-only)" },
+	{ "reconcile", "attach XDP upatches to new devices, uprobes to new files (target-only)" },
 };
 
 static const struct help_section upatch_help_sections[] = {

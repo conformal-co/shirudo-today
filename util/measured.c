@@ -369,10 +369,8 @@ int measured_member_type(const char *text, __u32 *type)
 		*type = UPATCH_TYPE_BPF;
 		return 0;
 	}
-	if (!strcmp(text, "java")) {
-		*type = UPATCH_TYPE_JAVA;
+	if (!upatch_type_parse(text, type) && upatch_type_runtime(*type))
 		return 0;
-	}
 	return -EINVAL;
 }
 

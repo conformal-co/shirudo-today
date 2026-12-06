@@ -595,7 +595,7 @@ int upatch_loaded_pins(const char *name)
 }
 
 /* The model's upatches are BPF ones. */
-bool java_agent_loaded(const char *name)
+bool runtime_agent_loaded(const char *name)
 {
 	return false;
 }

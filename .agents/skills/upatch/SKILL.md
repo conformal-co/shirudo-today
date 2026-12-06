@@ -36,7 +36,9 @@ walk through every command below.
   `bpf-concurrency` skill, for the kernels below.
 - `shirudo build` compiles with `-mcpu=v4 -fno-jump-tables` itself, so
   the whole v4 instruction set is there: write load-acquire,
-  store-release, sign extension and signed division directly.
+  store-release, sign extension and signed division directly. It
+  defines libbpf's `__TARGET_ARCH_<arch>` for the architecture it runs
+  on, so a source does not define it.
 
 ## Fail a call with fmod_ret
 
@@ -180,15 +182,23 @@ shirudo build --unload <name> --keys-dir <keys> -o <name>.unload.upatch \
 - In a checkout, build the helper with `make shirudo-build` and name it
   with `SHIRUDO_BUILD=<checkout>/tools/shirudo-build/shirudo-build`.
 - The helper runs the clang it was built for, `SHIRUDO_CLANG_PATH`,
-  `/usr/bin/clang` unless set, and that must be clang 23: an older one
-  stops at a release store with `Cannot select: ... AtomicStore`.
+  `/usr/bin/clang` unless set, or the one `CLANG` names by its absolute
+  path; it never searches `PATH`. Either must be release 18 or later,
+  which `-mcpu=v4` needs. Upatch code with a release store needs
+  clang 23: an older one stops at it with `Cannot select: ...
+  AtomicStore`.
 - It looks for `vmlinux.h` as `./vmlinux.h`, `./vendor/linux/vmlinux.h`
   or the installed one, unless `--vmlinux` names it. Run it from the
   checkout, or link `vendor/` and `bpf/` into the package directory as
   the publishing guide does.
 - A Java agent `.jar` signs the same way, `shirudo build <agent>.jar`,
   with no compiler, and its directive takes `--java` beside
-  `--payload-sha256`; in a Beefile it is `type = "java"`.
+  `--payload-sha256`; in a Beefile it is `type = "java"`. A runtime
+  patch does too: a `.py` or `.js`, or a `.zip` or `.tar` with
+  `--type php`, its directive `--type <type>` beside
+  `--payload-sha256`, in a Beefile `type = "python"` and the like, and
+  the loader of a runtime is the upatch named `<type>-runtime`
+  (`Documentation/upatches/write/runtime-patches.rst`).
 
 ## Build a package
 

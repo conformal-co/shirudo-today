@@ -256,7 +256,18 @@ static void upatch_records_name_type_and_direction(void)
 		     "upatch_load");
 	EXPECT_STREQ(eventlog_upatch_record(UPATCH_TYPE_JAVA, false),
 		     "java_unload");
-	EXPECT_FALSE(eventlog_upatch_record(3, true));
+	EXPECT_STREQ(eventlog_upatch_record(UPATCH_TYPE_PYTHON, true),
+		     "python_load");
+	EXPECT_STREQ(eventlog_upatch_record(UPATCH_TYPE_PHP, false),
+		     "php_unload");
+	EXPECT_FALSE(eventlog_upatch_record(7, false));
+	EXPECT_FALSE(eventlog_upatch_record(8, true));
+	EXPECT_TRUE(eventlog_upatch_record_parse("node_unload", &type, &load));
+	EXPECT_UEQ(type, UPATCH_TYPE_NODE);
+	EXPECT_FALSE(load);
+	EXPECT_TRUE(eventlog_upatch_kind_parse("php-load", 8, &type, &load));
+	EXPECT_UEQ(type, UPATCH_TYPE_PHP);
+	EXPECT_TRUE(load);
 	EXPECT_TRUE(eventlog_upatch_record_parse("java_load", &type, &load));
 	EXPECT_UEQ(type, UPATCH_TYPE_JAVA);
 	EXPECT_TRUE(load);

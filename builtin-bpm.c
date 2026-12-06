@@ -49,7 +49,7 @@
 #include "util/io.h"
 #include "util/identity.h"
 #include "util/initrd.h"
-#include "util/java_agent.h"
+#include "util/runtime_agent.h"
 #include "util/image_config.h"
 #include "util/image_keys.h"
 #include "util/keys.h"
@@ -2114,7 +2114,7 @@ static int tree_recover_pending(const struct tree_publication *pub,
 		ret = upatch_loaded_pins(op->id);
 		if (ret < 0)
 			return ret;
-		absent = !ret && !java_agent_loaded(op->id);
+		absent = !ret && !runtime_agent_loaded(op->id);
 	}
 	ret = tree_outcome_record(op->seq, digest,
 				  absent ? TREE_OUTCOME_MODULE_ABSENT :

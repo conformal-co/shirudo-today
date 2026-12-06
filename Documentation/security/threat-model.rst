@@ -45,9 +45,9 @@ Every entry has a stable ID that commits, issues and other pages cite:
      - Assumptions the goals depend on, and whether shirudo checks them.
    * - ADV-A to ADV-G
      - Adversaries.
-   * - T1 to T15
+   * - T1 to T16
      - Threats shirudo addresses, each with a fact box.
-   * - R1 to R23
+   * - R1 to R25
      - Residual risks: known and bounded limits of the mechanisms.
    * - U1 to U20
      - Threats to resolve: gaps in the code that are not closed yet.
@@ -476,6 +476,21 @@ ADV-A, unprivileged local code
    unprivileged code can move the ``bpf()`` tamper counters (T10). Where
    an installation left a file or a directory of shirudo's to another
    user, the commands refuse the file (T3).
+
+ADV-A in a container
+   The same adversary with root's name inside a container: it writes
+   every file of its own root file system, creates device nodes, FIFOs
+   and symbolic links there, mounts file systems in a user namespace of
+   its own, changes root with ``chroot`` and starts processes. It has
+   no authority over the host. shirudo reads a container's files in one
+   place, the search for the binary of a uprobe that is bound to a
+   file's content (T16), and what such a container can make of that is
+   R25.
+
+   ADV-A on the host is this adversary too where the kernel lets it
+   make user namespaces, as Debian and RHEL do and Ubuntu from 23.10
+   does not by default: ``unshare -Urm`` and ``chroot`` give it roots
+   of its own, as many as it likes, in the same search.
 
 ADV-B, root on the target without the signing key
    The main adversary: a compromised administrator account, a container
@@ -1649,19 +1664,75 @@ load and unload are measured as ``java_load`` and
 ``java_unload`` events, which no BPF event can be read as, and
 ``status`` reports a measured agent whose jar is missing or another.
 
+A runtime patch for Python, Node.js or PHP is a Java upatch
+under another type: the same checks, its own ``PTYP`` value, its file or
+the tree of its canonical tar sealed under ``/run/shirudo-runtime``, its
+own ``<type>_load`` and ``<type>_unload`` events. Its loader name,
+``<type>-runtime``, is refused for a payload of another type, so a
+signed patch cannot be installed as another runtime's loader, and a
+loader's tar is extracted into a directory of its own, ``loader/``,
+beside ``patches/``. The tar's member paths are
+relative, without hidden or ``..`` components, and only files and
+directories, so an extraction stays below its directory, and the tar
+has the one canonical form of its tree, so what is extracted is what
+its digest names. A tree comes into place whole, in one rename.
+
 .. rst-class:: facts
 
 :Adversary: ADV-B, root on the target without the signing key
-:Enforced at: ``java_upatch_verify()`` and the reader's type check in
+:Enforced at: ``runtime_upatch_verify()`` and the reader's type check in
    userspace; ``lsm.s/file_open`` and the seal's inode hooks for the jar
 :Refusal: ``signature_rejected`` or ``parser_rejected``; ``EACCES`` on
    the jar
 :Counters: ``SealWrite``, ``SealUnlink``, ``SealRename``, ``SealSetattr``,
    ``SealXattr`` for the jar; none for a refused load
-:Tests: ``t3014``, ``t3114``
+:Tests: ``t3014``, ``t3015``, ``t3114``
 :Proofs: ``upatch-header``, ``upatch-signed-sections``, ``chain-events``,
    ``Shirudo.Events``
 :Residual: R2, R24
+
+.. _tm-t16:
+
+T16 A container steering a uprobe
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A uprobe built with ``--uprobe-root`` reaches a binary that only
+containers run. shirudo, with runtime authority, then looks for the
+binary in file trees that the containers' own root wrote, and that an
+unprivileged host user who can make user namespaces writes as well. A
+container that could decide what shirudo finds there would move the probe to a
+file of its choice and leave the real binary without one while
+``status`` shows the upatch loaded, make shirudo open a device, or feed
+a parser in a privileged process.
+
+The upatch carries the size and the SHA-256 of the binary in its signed
+attach metadata, and that content is the only thing a file is judged
+by: not its name, not its place in ``/proc``, not its build ID, which
+is a note any file can carry. shirudo resolves the signed path beneath
+the root of each process without following a symbolic or magic link,
+so a link in a container leads nowhere, least of all out of its root.
+It opens what is there with ``O_PATH``, which neither blocks on a FIFO
+nor reaches a device's driver, and opens for reading only a regular
+file of exactly the signed size, through that descriptor. It hashes no
+more than the signed size, at most 256 MiB, and passes over a file
+whose size or times changed while it read. No ELF parser runs over
+such a file. The program is attached to every distinct file with the
+signed content, by the descriptor that was hashed, so the probe is on
+the inode whose bytes were checked whatever the path names afterwards.
+A file that does not match is passed over and has no effect on any
+other file: a planted file in a container with a lower PID hides
+nothing.
+
+.. rst-class:: facts
+
+:Adversary: ADV-A in a container, or on the host with user namespaces
+:Enforced at: ``uprobe_target_each()`` in userspace, on the signed
+   ``UPUF`` block
+:Refusal: none; a file without the signed content gets no probe
+:Counters: none
+:Tests: ``testing/unit/uprobe_target.c``, ``testing/unit/upatch.c``
+:Proofs: ``upatch-uprobe-files``
+:Residual: R21, R25
 
 Residual risks
 --------------
@@ -1950,7 +2021,9 @@ R21 upatches can be neutralized by changing their targets
    A upatch stays loaded and measured while root makes it ineffective:
    by unloading the module a kprobe targets, by replacing the binary a
    ``uprobe``, ``uretprobe``, ``uprobe.multi`` or ``uretprobe.multi``
-   target names with a new inode. Disabling kprobes through debugfs is
+   target names with a new inode; for a uprobe bound to a file's
+   content the new inode is covered again from the next ``upatch
+   reconcile`` if it has the signed content (R25). Disabling kprobes through debugfs is
    a debugfs write, which ``bpf2``'s lockdown refuses (A4). These
    are readings of the kernel source and are not tested.
 
@@ -2074,6 +2147,77 @@ R24 A Java agent reaches only the JVMs its options reach
    the applications that start with it, not a boundary against root,
    which only a BPF upatch is. Detection: a JVM's ``-javaagent``
    arguments, ``jcmd <pid> VM.command_line``; none from shirudo.
+
+R25 What a container can do to a uprobe bound to a file's content
+   What is said here of a container holds as well for an unprivileged
+   host user who can make user namespaces. A container decides about
+   its own copy of the binary. It can change
+   or replace it, which makes a new file without the signed content
+   and so without the probe: the container has switched off its own
+   mitigation, as it could by running another binary, and no other
+   container's. A file it changes in place after the probe was
+   attached keeps a probe at an offset that no longer means anything,
+   in its own processes alone, until the next pass, which removes the
+   link of a file whose times changed; an image layer's file it cannot
+   write, since a write copies the file up into its own layer.
+
+   Coverage is reconciled, not continuous. A container whose binary is
+   in a layer no link is on yet runs without the probe from its start
+   until the next ``upatch reconcile``, up to 60 seconds with the timer
+   alone on the patched-kernel profile, and on the stock profile,
+   whose timer never runs, until something runs a pass; after a boot
+   that is every such container. ``status`` shows
+   ``uprobe (waiting for its file)`` while no file is covered, but no
+   per-container state: whether a given container is covered is the
+   number of files and the time of the last pass.
+
+   A container can make shirudo work and can exhaust its limits. A
+   pass hashes each distinct regular file of the signed size at the
+   path that has no link and changed since a pass last hashed it,
+   once, in a look without the register lock; the pass under the lock
+   hashes only what appeared after that look. A file is known by its
+   inode, size and modification and change times, so a container
+   that holds copies in many roots, which ``chroot`` gives it, or that
+   keeps changing a copy's times, costs one hash of at most the signed
+   size for each such file in each pass. It
+   cannot make shirudo read a larger file, a device or a FIFO. A scan
+   stops at 4096 distinct roots and a program is attached to at most
+   1024 files. Each owner of roots gets a share of both, 64 roots and
+   16 files with the signed content; its roots and files past that are
+   passed over, and a file passed over so is still found through the
+   root of another owner. The owner of a root is its process's mount
+   namespace in the host's user namespace, where no process but root
+   makes one; below it, the user namespace right below the host's that
+   the process's descends from, which nothing inside can leave, and
+   where a user other than root made that namespace, the user, who can
+   make many. A container, or a host user with user namespaces, that
+   fills its share with roots or copies of its own therefore keeps its
+   own files uncovered and no other's, and hashes at most 64 files in
+   a pass. To fill either limit takes 64 owners: 64 containers of the
+   adversary's own, or 64 accounts, which ADV-A in one container does
+   not have. Below the limits, a file of another image is found and
+   covered whatever the adversary does. The pass that hits a limit or
+   a share logs a warning that says so; ``status`` does not show it. A pass whose
+   scan looked into every root removes the link of each file it found
+   in none, so a link on a file that was deleted keeps the file's
+   inode until that pass, and links do not pile up over the containers
+   a host has run: they are bounded by the files running processes
+   hold. A scan that stopped at its limit removes nothing.
+
+   A file that cannot be read whole is passed over as one with other
+   bytes is: a read that fails in one root ends no pass and hides no
+   file of another root. A container that serves the path from a FUSE
+   mount of its own can still delay the open and the reads it answers,
+   and with them the pass and, in a pass that has a file to attach,
+   the register lock it holds.
+
+   Before Linux 6.6, and where an overlayfs encodes no file handle, the
+   containers of one image count as one file each, and the program runs
+   once for each running container on one hit; a container's link goes
+   at the first pass after it stops. A file reached both through an overlayfs
+   and directly in its layer's directory counts twice on any kernel.
+   Detection: the syslog warnings of ``upatch reconcile``; the file
+   count in ``status``.
 
 Threats to resolve
 ------------------

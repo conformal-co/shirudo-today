@@ -99,6 +99,139 @@ static int parse_one(const __u8 *buf, __u32 len)
 	return ret;
 }
 
+#define UPROBE_BLOCK_LEN \
+	(sizeof(struct upatch_uprobe_targets) + \
+	 sizeof(struct upatch_uprobe_target) + 3 + sizeof(__le64))
+#define UPROBE_FILES_LEN \
+	(sizeof(struct upatch_uprobe_files) + sizeof(struct upatch_uprobe_file))
+#define UPROBE_OFFSET	0x40
+
+static void set_le32(__u8 *p, __u32 value)
+{
+	__le32 encoded = cpu_to_le32(value);
+
+	memcpy(p, &encoded, sizeof(encoded));
+}
+
+static void set_le64(__u8 *p, __u64 value)
+{
+	__le64 encoded = cpu_to_le64(value);
+
+	memcpy(p, &encoded, sizeof(encoded));
+}
+
+/*
+ * Metadata of one uprobe on "/x" at UPROBE_OFFSET with a build ID of one
+ * byte, and a UPUF record for a file of size bytes when size is not 0.
+ */
+static __u32 one_uprobe(__u8 *buf, __u64 size)
+{
+	struct upatch_uprobe_targets targets = {};
+	struct upatch_uprobe_target record = {};
+	struct upatch_uprobe_files files = {};
+	struct upatch_uprobe_file file = {};
+	__u8 *cursor = buf + ONE_PROG_LEN;
+	struct upatch_prog_entry prog;
+
+	one_raw_tracepoint(buf, 0);
+	memcpy(&prog, buf + sizeof(struct upatch_prog_metadata), sizeof(prog));
+	prog.kind = cpu_to_le32(UPATCH_ATTACH_UPROBE);
+	prog.target[0] = 'f';
+	memcpy(buf + sizeof(struct upatch_prog_metadata), &prog, sizeof(prog));
+	targets.magic = cpu_to_le32(UPATCH_UPROBE_TARGET_MAGIC);
+	targets.version = cpu_to_le32(UPATCH_UPROBE_TARGET_VERSION);
+	targets.nr_targets = cpu_to_le32(1);
+	record.path_len = cpu_to_le32(2);
+	record.build_id_len = cpu_to_le32(1);
+	record.nr_offsets = cpu_to_le32(1);
+	memcpy(cursor, &targets, sizeof(targets));
+	cursor += sizeof(targets);
+	memcpy(cursor, &record, sizeof(record));
+	cursor += sizeof(record);
+	memcpy(cursor, "/x\x01", 3);
+	cursor += 3;
+	set_le64(cursor, UPROBE_OFFSET);
+	cursor += sizeof(__le64);
+	if (!size)
+		return (__u32)(ONE_PROG_LEN + UPROBE_BLOCK_LEN);
+	files.magic = cpu_to_le32(UPATCH_UPROBE_FILE_MAGIC);
+	files.version = cpu_to_le32(UPATCH_UPROBE_FILE_VERSION);
+	files.nr_files = cpu_to_le32(1);
+	file.size = cpu_to_le64(size);
+	memset(file.sha256, 0xab, sizeof(file.sha256));
+	memcpy(cursor, &files, sizeof(files));
+	memcpy(cursor + sizeof(files), &file, sizeof(file));
+	return (__u32)(ONE_PROG_LEN + UPROBE_BLOCK_LEN + UPROBE_FILES_LEN);
+}
+
+static void uprobe_without_a_file_record_is_the_hosts(void)
+{
+	__u8 buf[ONE_PROG_LEN + UPROBE_BLOCK_LEN + UPROBE_FILES_LEN];
+	struct prog_spec *specs = NULL;
+	__u32 len;
+
+	len = one_uprobe(buf, 0);
+	ASSERT_EQ(prog_specs_parse(buf, len, 0, 1, &specs), 0);
+	EXPECT_STREQ(specs[0].uprobe_path, "/x");
+	EXPECT_FALSE(specs[0].file_bound);
+	prog_specs_free(specs, 1);
+}
+
+static void uprobe_file_record_binds_size_and_digest(void)
+{
+	__u8 buf[ONE_PROG_LEN + UPROBE_BLOCK_LEN + UPROBE_FILES_LEN];
+	__u8 digest[UPATCH_PAYLOAD_HASH_LEN];
+	struct prog_spec *specs = NULL;
+	__u32 len;
+
+	memset(digest, 0xab, sizeof(digest));
+	len = one_uprobe(buf, 4096);
+	ASSERT_EQ(prog_specs_parse(buf, len, 0, 1, &specs), 0);
+	EXPECT_TRUE(specs[0].file_bound);
+	EXPECT_UEQ(specs[0].file_size, 4096);
+	EXPECT_MEMEQ(specs[0].file_sha256, digest, sizeof(digest));
+	prog_specs_free(specs, 1);
+}
+
+static void uprobe_file_record_is_exact(void)
+{
+	__u8 buf[ONE_PROG_LEN + UPROBE_BLOCK_LEN + UPROBE_FILES_LEN + 1] = {};
+	const size_t files = ONE_PROG_LEN + UPROBE_BLOCK_LEN;
+	const size_t file = files + sizeof(struct upatch_uprobe_files);
+	__u32 len;
+
+	len = one_uprobe(buf, UPROBE_OFFSET + 1);
+	EXPECT_EQ(parse_one(buf, len), 0);
+	EXPECT_EQ(parse_one(buf, len - 1), -EINVAL);
+	EXPECT_EQ(parse_one(buf, len + 1), -EINVAL);
+	/* The file must hold the offset. */
+	len = one_uprobe(buf, UPROBE_OFFSET);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	len = one_uprobe(buf, UPATCH_UPROBE_FILE_SIZE_MAX);
+	EXPECT_EQ(parse_one(buf, len), 0);
+	len = one_uprobe(buf, UPATCH_UPROBE_FILE_SIZE_MAX + 1);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+
+	len = one_uprobe(buf, 4096);
+	buf[files] ^= 1;
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	len = one_uprobe(buf, 4096);
+	set_le32(buf + files + 4, UPATCH_UPROBE_FILE_VERSION + 1);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	len = one_uprobe(buf, 4096);
+	set_le32(buf + files + 8, 2);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	len = one_uprobe(buf, 4096);
+	set_le32(buf + files + 12, 1);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	len = one_uprobe(buf, 4096);
+	set_le32(buf + file, 1);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	len = one_uprobe(buf, 4096);
+	set_le32(buf + file + 4, 1);
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+}
+
 static void kprobe_multi_names_are_parsed_in_order(void)
 {
 	__u8 buf[ONE_PROG_LEN + KPROBE_BLOCK_LEN + KPROBE_NAMES_MAX];
@@ -478,6 +611,27 @@ static void java_header_needs_the_signed_type(void)
 	EXPECT_EQ(upatch_open_memory(&f, sizeof(f), &u), -EINVAL);
 }
 
+/* No payload type has a number past PHP's. */
+static void unknown_type_numbers_are_refused(void)
+{
+	static const __u32 unused[] = { UPATCH_TYPE_PHP + 1, 0xffffffffu };
+	struct java_fixture f;
+	struct upatch u;
+	size_t i;
+
+	java_load(&f, UPATCH_TYPE_PHP);
+	f.header.type = cpu_to_le32(UPATCH_TYPE_PHP);
+	ASSERT_EQ(upatch_open_memory(&f, sizeof(f), &u), 0);
+	upatch_close(&u);
+	for (i = 0; i < ARRAY_SIZE(unused); i++) {
+		java_load(&f, unused[i]);
+		f.header.type = cpu_to_le32(unused[i]);
+		EXPECT_EQ(upatch_open_memory(&f, sizeof(f), &u), -EINVAL);
+		EXPECT_FALSE(upatch_type_runtime(unused[i]));
+		EXPECT_FALSE(upatch_type_name(unused[i]));
+	}
+}
+
 static void java_header_carries_no_loader(void)
 {
 	struct java_fixture f;
@@ -557,6 +711,9 @@ static void one_signature_keeps_its_sections_in_one_split(void)
 static const struct unit_case cases[] = {
 	UNIT_CASE(prog_specs_take_the_signed_counts),
 	UNIT_CASE(prog_specs_refuse_another_header_count),
+	UNIT_CASE(uprobe_without_a_file_record_is_the_hosts),
+	UNIT_CASE(uprobe_file_record_binds_size_and_digest),
+	UNIT_CASE(uprobe_file_record_is_exact),
 	UNIT_CASE(kprobe_multi_names_are_parsed_in_order),
 	UNIT_CASE(kprobe_multi_refuses_a_malformed_list),
 	UNIT_CASE(kprobe_multi_block_is_exact),
@@ -574,6 +731,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(xdp_programs_select_disjoint_classes),
 	UNIT_CASE(java_load_opens_with_its_jar),
 	UNIT_CASE(java_header_needs_the_signed_type),
+	UNIT_CASE(unknown_type_numbers_are_refused),
 	UNIT_CASE(java_header_carries_no_loader),
 	UNIT_CASE(one_signature_keeps_its_sections_in_one_split),
 	{}

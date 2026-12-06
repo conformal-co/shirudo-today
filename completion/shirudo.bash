@@ -57,6 +57,11 @@ _shirudo_args()
 			    $(compgen -d -- "$cur") ) ;;
 	build)
 		COMPREPLY=( $(compgen -f -X '!*.bpf.[co]' -- "$cur")
+			    $(compgen -f -X '!*.jar' -- "$cur")
+			    $(compgen -f -X '!*.py' -- "$cur")
+			    $(compgen -f -X '!*.js' -- "$cur")
+			    $(compgen -f -X '!*.zip' -- "$cur")
+			    $(compgen -f -X '!*.tar' -- "$cur")
 			    $(compgen -d -- "$cur") ) ;;
 	'bpm info')
 		[[ -n $first ]] || COMPREPLY=( $(compgen -W "upatches data" -- "$cur") )

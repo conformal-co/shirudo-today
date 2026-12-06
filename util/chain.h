@@ -46,15 +46,17 @@ struct measured_upatch {
 
 /*
  * The domain tag of an upatch event, by payload type and direction:
- * "shirudo-upatch" and "shirudo-unload" for BPF, "shirudo-java" and
+ * "shirudo-upatch" and "shirudo-unload" for BPF, "shirudo-<type>" and
+ * "shirudo-<type>-unload" for a runtime type, "shirudo-java" and
  * "shirudo-java-unload" for Java. NULL for a type with none.
  */
 const char *chain_upatch_tag(__u32 type, bool load);
 
 /*
  * The event digests every measuring path and the predictor share.
- * The set is sorted by name before hashing, and lists a Java member
- * as "java <payload_hex> <name>", a BPF one without the prefix.
+ * The set is sorted by name before hashing, and lists a runtime member
+ * with its type's name, "java <payload_hex> <name>" for a Java one, a
+ * BPF one without the prefix.
  */
 int chain_init_event(const __u8 cert_sha[32],
 		     struct measured_upatch *set, size_t n,

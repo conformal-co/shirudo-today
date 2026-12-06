@@ -19,6 +19,7 @@
 #include <shirudo/string.h>
 #include <shirudo/upatch.h>
 
+#include "hex.h"
 #include "io.h"
 #include "malloc.h"
 #include "paths.h"
@@ -41,6 +42,32 @@ static bool pin_index(const char *entry, const char *prefix, __u32 *out)
 	return true;
 }
 
+/* uprobe_file_<index>_<id in hex> */
+static bool uprobe_file_index(const char *entry, __u32 *out)
+{
+	char digits[16];
+	const char *id;
+	__u64 value;
+	size_t len;
+
+	entry = str_after_prefix(entry, UPROBE_FILE_PIN_PREFIX);
+	if (!entry)
+		return false;
+	id = strchr(entry, '_');
+	if (!id)
+		return false;
+	len = (size_t)(id - entry);
+	if (!len || len >= sizeof(digits) || (entry[0] == '0' && len > 1) ||
+	    strlen(id + 1) != 2 * sizeof(((struct uprobe_file_id *)0)->bytes))
+		return false;
+	memcpy(digits, entry, len);
+	digits[len] = '\0';
+	if (parse_u64(digits, len, UINT32_MAX, &value))
+		return false;
+	*out = (__u32)value;
+	return true;
+}
+
 void upatch_pins_note(struct upatch_pins *pins, const char *entry)
 {
 	__u32 index;
@@ -57,19 +84,26 @@ void upatch_pins_note(struct upatch_pins *pins, const char *entry)
 		if (!pins->nr_xdp_progs || index < pins->first_xdp_prog)
 			pins->first_xdp_prog = index;
 		pins->nr_xdp_progs++;
+	} else if (pin_index(entry, UPROBE_PROG_PIN_PREFIX, &index)) {
+		if (!pins->nr_uprobe_progs || index < pins->first_uprobe_prog)
+			pins->first_uprobe_prog = index;
+		pins->nr_uprobe_progs++;
+	} else if (uprobe_file_index(entry, &index)) {
+		pins->nr_uprobe_files++;
 	}
 }
 
 /*
  * Only link_0 stands for the numbered links: a non-XDP upatch that has
  * lost it must still read as not loaded, where restore calls that
- * tampering. XDP link pins come and go with devices, so its program pin
- * says it is loaded.
+ * tampering. XDP link pins come and go with devices, and those of a
+ * uprobe bound to a file's content with the files, so the program pin
+ * of either says it is loaded.
  */
 bool upatch_pins_loaded(const struct upatch_pins *pins)
 {
 	return pins->has_link || (pins->nr_links && !pins->first_link) ||
-	       pins->nr_xdp_progs;
+	       pins->nr_xdp_progs || pins->nr_uprobe_progs;
 }
 
 bool upatch_pins_complete(const struct upatch_pins *pins, __u32 nr_attach)
@@ -122,9 +156,14 @@ int upatch_loaded_pins(const char *name)
 	return upatch_pins_loaded(&pins);
 }
 
-int upatch_each_link(const char *name,
-		     int (*cb)(__u32 index, const char *pin, void *ctx),
-		     void *ctx)
+static bool link_index(const char *entry, __u32 *out)
+{
+	return pin_index(entry, LINK_PIN_PREFIX, out);
+}
+
+static int each_pin(const char *name, bool (*index_of)(const char *, __u32 *),
+		    int (*cb)(__u32 index, const char *pin, void *ctx),
+		    void *ctx)
 {
 	char dir[PATH_MAX], pin[PATH_MAX + NAME_MAX + 2];
 	struct dirent *e;
@@ -140,7 +179,7 @@ int upatch_each_link(const char *name,
 	while (!ret && (e = readdir(d))) {
 		__u32 index;
 
-		if (!pin_index(e->d_name, LINK_PIN_PREFIX, &index))
+		if (!index_of(e->d_name, &index))
 			continue;
 		if (strsprintf(pin, sizeof(pin), "%s/%s", dir, e->d_name) < 0)
 			ret = -ENAMETOOLONG;
@@ -152,6 +191,31 @@ int upatch_each_link(const char *name,
 		ret = -errno;
 	closedir(d);
 	return ret;
+}
+
+int upatch_each_link(const char *name,
+		     int (*cb)(__u32 index, const char *pin, void *ctx),
+		     void *ctx)
+{
+	return each_pin(name, link_index, cb, ctx);
+}
+
+int upatch_uprobe_file_id(const char *pin, struct uprobe_file_id *id)
+{
+	const char *entry = strrchr(pin, '/');
+	__u32 index;
+
+	entry = entry ? entry + 1 : pin;
+	if (!uprobe_file_index(entry, &index))
+		return -EINVAL;
+	return hex_decode(strrchr(entry, '_') + 1, id->bytes, sizeof(id->bytes));
+}
+
+int upatch_each_uprobe_file(const char *name,
+			    int (*cb)(__u32 index, const char *pin, void *ctx),
+			    void *ctx)
+{
+	return each_pin(name, uprobe_file_index, cb, ctx);
 }
 
 int upatch_link_pin(char *out, size_t cap, const char *dir, __u32 index)
@@ -170,20 +234,18 @@ int upatch_xdp_prog_pin(char *out, size_t cap, const char *name, __u32 index)
 	return 0;
 }
 
-int upatch_xdp_prog_open(const char *name, __u32 index, __u32 *id)
+/* The fd of the program pinned at pin, of type, its id in *id, or -errno. */
+static int prog_pin_open(const char *pin, __u32 type, __u32 *id)
 {
 	struct bpf_prog_info info = {};
 	__u32 len = sizeof(info);
-	char pin[PATH_MAX];
 	int fd, ret;
 
-	if (upatch_xdp_prog_pin(pin, sizeof(pin), name, index))
-		return -ENAMETOOLONG;
 	fd = bpf_obj_get(pin);
 	if (fd < 0)
 		return -errno;
 	ret = bpf_prog_get_info_by_fd(fd, &info, &len);
-	if (!ret && info.type != BPF_PROG_TYPE_XDP)
+	if (!ret && info.type != type)
 		ret = -ESTALE;
 	if (ret) {
 		close(fd);
@@ -191,6 +253,48 @@ int upatch_xdp_prog_open(const char *name, __u32 index, __u32 *id)
 	}
 	*id = info.id;
 	return fd;
+}
+
+int upatch_xdp_prog_open(const char *name, __u32 index, __u32 *id)
+{
+	char pin[PATH_MAX];
+
+	if (upatch_xdp_prog_pin(pin, sizeof(pin), name, index))
+		return -ENAMETOOLONG;
+	return prog_pin_open(pin, BPF_PROG_TYPE_XDP, id);
+}
+
+int upatch_uprobe_prog_pin(char *out, size_t cap, const char *name, __u32 index)
+{
+	char entry[32];
+
+	if (strsprintf(entry, sizeof(entry), UPROBE_PROG_PIN_PREFIX "%u", index) < 0 ||
+	    upatch_pin_path(out, cap, name, entry, NULL))
+		return -ENAMETOOLONG;
+	return 0;
+}
+
+int upatch_uprobe_prog_open(const char *name, __u32 index, __u32 *id)
+{
+	char pin[PATH_MAX];
+
+	if (upatch_uprobe_prog_pin(pin, sizeof(pin), name, index))
+		return -ENAMETOOLONG;
+	return prog_pin_open(pin, BPF_PROG_TYPE_KPROBE, id);
+}
+
+int upatch_uprobe_file_pin(char *out, size_t cap, const char *name, __u32 index,
+			   const struct uprobe_file_id *id)
+{
+	char entry[sizeof(UPROBE_FILE_PIN_PREFIX) + 16 + 2 * sizeof(id->bytes)];
+	char hex[2 * sizeof(id->bytes) + 1];
+
+	hex_encode(id->bytes, sizeof(id->bytes), hex);
+	if (strsprintf(entry, sizeof(entry), UPROBE_FILE_PIN_PREFIX "%u_%s", index,
+		       hex) < 0 ||
+	    upatch_pin_path(out, cap, name, entry, NULL))
+		return -ENAMETOOLONG;
+	return 0;
 }
 
 #ifdef CONFIG_STOCK_KERNEL

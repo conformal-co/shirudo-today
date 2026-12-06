@@ -106,8 +106,8 @@ static int validate_bpf_bounds(const struct upatch_host_header *h,
 	return 0;
 }
 
-/* A Java payload is all data: none of the loader's fields apply. */
-static int validate_java_bounds(const struct upatch_host_header *h)
+/* A runtime payload is all data: none of the loader's fields apply. */
+static int validate_runtime_bounds(const struct upatch_host_header *h)
 {
 	if (h->loader_insns_off || h->loader_insns_len ||
 	    h->log_buf_sz || h->nr_maps || h->nr_progs ||
@@ -125,14 +125,11 @@ static int validate_bounds(const struct upatch_host_header *h,
 		return -EINVAL;
 	if (h->signature_len == 0)
 		return -EINVAL;
-	switch (h->type) {
-	case UPATCH_TYPE_BPF:
+	if (h->type == UPATCH_TYPE_BPF)
 		return validate_bpf_bounds(h, n);
-	case UPATCH_TYPE_JAVA:
-		return validate_java_bounds(h);
-	default:
-		return -EINVAL;
-	}
+	if (upatch_type_runtime(h->type))
+		return validate_runtime_bounds(h);
+	return -EINVAL;
 }
 
 static bool has_nul(const char *s, size_t n)
@@ -566,9 +563,39 @@ bool upatch_is_unload(const struct upatch *u)
 	return (u->hdr.flags & DIRECTIVE_UNLOAD) != 0;
 }
 
+static const char *const type_names[] = {
+	[UPATCH_TYPE_BPF]	= "bpf",
+	[UPATCH_TYPE_JAVA]	= "java",
+	[UPATCH_TYPE_PYTHON]	= "python",
+	[UPATCH_TYPE_NODE]	= "node",
+	[UPATCH_TYPE_PHP]	= "php",
+};
+
+const char *upatch_type_name(__u32 type)
+{
+	if (type >= ARRAY_SIZE(type_names) || !type_names[type])
+		return NULL;
+	return type_names[type];
+}
+
+int upatch_type_parse(const char *name, __u32 *type)
+{
+	__u32 t;
+
+	for (t = 0; t < ARRAY_SIZE(type_names); t++) {
+		if (type_names[t] && !strcmp(type_names[t], name)) {
+			*type = t;
+			return 0;
+		}
+	}
+	return -EINVAL;
+}
+
 const char *upatch_type_str(const struct upatch *u)
 {
-	return u->hdr.type == UPATCH_TYPE_JAVA ? "java" : "bpf";
+	const char *name = upatch_type_name(u->hdr.type);
+
+	return upatch_type_runtime(u->hdr.type) && name ? name : "bpf";
 }
 
 __u32 upatch_signed_type(const struct upatch *u)
@@ -759,6 +786,57 @@ static int parse_uprobe_targets(const __u8 **pos, const __u8 *end, struct prog_s
 	for (i = 0; i < nr_progs; i++) {
 		if (kind_has_uprobe_target(specs[i].kind) && !specs[i].uprobe_path)
 			return -EINVAL;
+	}
+	*pos = cursor;
+	return 0;
+}
+
+/*
+ * A record binds one uprobe program, each program once and in rising
+ * order, to a file that holds every offset of the program's UPUT record.
+ */
+static int parse_uprobe_files(const __u8 **pos, const __u8 *end,
+			      struct prog_spec *specs, __u32 nr_progs,
+			      __u32 nr_uprobes)
+{
+	struct upatch_uprobe_files files;
+	const __u8 *cursor = *pos;
+	__u32 i, next_idx = 0;
+
+	if ((size_t)(end - cursor) < sizeof(files))
+		return -EINVAL;
+	memcpy(&files, cursor, sizeof(files));
+	cursor += sizeof(files);
+	if (le32_to_cpu(files.magic) != UPATCH_UPROBE_FILE_MAGIC ||
+	    le32_to_cpu(files.version) != UPATCH_UPROBE_FILE_VERSION ||
+	    le32_to_cpu(files.reserved) != 0 ||
+	    le32_to_cpu(files.nr_files) != nr_uprobes)
+		return -EINVAL;
+
+	for (i = 0; i < nr_uprobes; i++) {
+		struct upatch_uprobe_file record;
+		struct prog_spec *spec;
+		__u32 prog_idx;
+		__u64 size;
+
+		if ((size_t)(end - cursor) < sizeof(record))
+			return -EINVAL;
+		memcpy(&record, cursor, sizeof(record));
+		cursor += sizeof(record);
+		prog_idx = le32_to_cpu(record.prog_idx);
+		size = le64_to_cpu(record.size);
+		if (prog_idx < next_idx || prog_idx >= nr_progs || record.reserved ||
+		    !kind_has_uprobe_target(specs[prog_idx].kind) ||
+		    size > UPATCH_UPROBE_FILE_SIZE_MAX)
+			return -EINVAL;
+		spec = &specs[prog_idx];
+		/* Rising, so the last offset is the largest. */
+		if (spec->uprobe_offsets[spec->nr_uprobe_offsets - 1] >= size)
+			return -EINVAL;
+		spec->file_bound = true;
+		spec->file_size = size;
+		memcpy(spec->file_sha256, record.sha256, sizeof(spec->file_sha256));
+		next_idx = prog_idx + 1;
 	}
 	*pos = cursor;
 	return 0;
@@ -991,6 +1069,11 @@ int prog_specs_parse(const void *metadata, __u32 metadata_len,
 	}
 	if (nr_kprobe_multis) {
 		ret = parse_kprobe_targets(&cursor, end, specs, nr_progs, nr_kprobe_multis);
+		if (ret)
+			goto out;
+	}
+	if (nr_uprobes && cursor != end) {
+		ret = parse_uprobe_files(&cursor, end, specs, nr_progs, nr_uprobes);
 		if (ret)
 			goto out;
 	}

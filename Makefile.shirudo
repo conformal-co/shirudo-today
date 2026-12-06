@@ -257,7 +257,10 @@ UTIL_SRCS := \
     util/upatch.c \
     util/xdp.c \
     util/measured.c \
-    util/java_agent.c \
+    util/runtime_agent.c \
+    util/runtime_tar.c \
+    util/runtime_tree.c \
+    util/selinux.c \
     util/keyring.c \
     util/keys.c \
     util/identity.c \
@@ -324,6 +327,7 @@ UTIL_SRCS := \
     util/upatch_decode.c \
     util/upatch_maps_otel.c \
     util/elf_target.c \
+    util/uprobe_target.c \
     util/upatch_pins.c \
     util/upatch_verify.c \
     util/upatch_resolve.c \
@@ -382,6 +386,7 @@ BUILD_SRCS := \
     tools/shirudo-build/compile.c \
     tools/shirudo-build/package.c \
     tools/shirudo-build/jar.c \
+    tools/shirudo-build/runtime.c \
     tools/shirudo-build/vmlinux.c \
     tools/shirudo-build/bpm-build.c \
     tools/shirudo-build/bpm-publish.c \
@@ -618,7 +623,10 @@ tools/shirudo-build/shirudo-build: $(BUILD_OBJS) $(SIGN_OBJ) util/config_image.o
                                    util/bpm_tree.o util/bpm_tree_overlap.o \
                                    util/chain_history.o util/options.o \
                                    util/help.o util/similar.o \
-                                   util/kernel_release.o $(VERSION_OBJ) \
+                                   util/kernel_release.o util/runtime_agent.o \
+                                   util/runtime_tar.o util/runtime_tree.o \
+                                   util/selinux.o \
+                                   $(VERSION_OBJ) \
                                    $(LIBBPF_A)
 	@printf '  LD      $@\n'
 	$(Q)$(LD) $(CFLAGS) $(HARDEN_LDFLAGS) $(LDFLAGS) $(RPATH_LDFLAGS) -o $@ $^ \
@@ -898,6 +906,7 @@ testing/helper/test-harden: testing/helper/test-harden.c util/harden.o util/log.
 REGISTER_OBJS := util/config_attest.o util/config_update.o util/config_measure.o util/config_image.o \
                  util/chain.o util/tpm.o util/tpm_wire.o util/eventlog.o \
                  util/measured.o util/paths.o util/timefmt.o util/upatch.o \
+                 util/upatch_pins.o \
                  util/hex.o util/crypto_openssl.o util/json.o util/string.o \
                  util/io.o util/seal.o util/config.o util/image_config.o \
                  util/log.o util/malloc.o \
@@ -1181,6 +1190,12 @@ build/unit/quote_check: tools/quote-check/row.o
 build/unit/jar: UNIT_OBJS := tools/shirudo-build/jar.o
 build/unit/jar: tools/shirudo-build/jar.o
 
+# And for its packing of a runtime patch's archive.
+build/unit/runtime_payload: UNIT_OBJS := tools/shirudo-build/runtime.o \
+				       tools/shirudo-build/jar.o
+build/unit/runtime_payload: tools/shirudo-build/runtime.o \
+			    tools/shirudo-build/jar.o
+
 # And for the signer, which only shirudo-build links.
 build/unit/sign: UNIT_OBJS := $(SIGN_OBJ)
 build/unit/sign: $(SIGN_OBJ) testing/unit/testkey.h
@@ -1201,8 +1216,8 @@ unit-tests: $(UNIT_TESTS)
 
 # The suites of the util files the stock-kernel profile changes or adds,
 # from its objects, linked statically as its binary is.
-STOCK_UNIT_SUITES := keys java_agent upatch_verify stock_kernel upatch_pins \
-		     measured chain eventlog sign
+STOCK_UNIT_SUITES := keys runtime_agent runtime_tar runtime_tree upatch_verify stock_kernel upatch_pins \
+		     measured chain eventlog sign xdp
 STOCK_UNIT_TESTS := $(addprefix build/stock/unit/,$(STOCK_UNIT_SUITES))
 STOCK_UNIT_LIB := build/stock/unit/libshirudo.a
 
@@ -1311,6 +1326,8 @@ $(FUZZ_OUT)/fuzz-rodata: FUZZ_CFLAGS += $(LIBELF_CFLAGS)
 $(FUZZ_OUT)/fuzz-rodata: FUZZ_LIBS += $(LIBBPF_A) $(LIBELF_LIBS) $(ZLIB_LIBS)
 $(FUZZ_OUT)/fuzz-bpm-tar: testing/fuzz/fuzz-bpm-tar.c $(FUZZ_BASE) \
                            $(FUZZ_PACKAGE)
+$(FUZZ_OUT)/fuzz-runtime-tar: testing/fuzz/fuzz-runtime-tar.c $(FUZZ_BASE) \
+                               util/runtime_tar.c $(FUZZ_PACKAGE)
 $(FUZZ_OUT)/fuzz-bpm-package: testing/fuzz/fuzz-bpm-package.c $(FUZZ_BASE) \
                                $(FUZZ_PACKAGE)
 $(FUZZ_OUT)/fuzz-tpm-wire: testing/fuzz/fuzz-tpm-wire.c $(FUZZ_BASE) \
@@ -1398,7 +1415,9 @@ $(FUZZ_OUT)/fuzz-upatch-info: testing/fuzz/fuzz-upatch-info.c $(FUZZ_BASE) \
                               builtin.h util/chain.c util/crypto_openssl.c \
                               util/curl.c util/elf_target.c util/eventlog.c \
                               util/help.c util/identity.c util/initrd.c \
-                              util/io.c util/java_agent.c util/kernel_abi.c \
+                              util/io.c util/runtime_agent.c util/runtime_tar.c \
+                              util/runtime_tree.c util/kernel_abi.c \
+                              util/selinux.c \
                               util/keyring.c util/keys.c util/measured.c \
                               util/nv_writer.c \
                               util/options.c util/paths.c util/report.c \
@@ -1408,8 +1427,10 @@ $(FUZZ_OUT)/fuzz-upatch-info: testing/fuzz/fuzz-upatch-info.c $(FUZZ_BASE) \
                               util/upatch_decode.c util/upatch_maps.c \
                               util/upatch_maps_otel.c util/upatch_pins.c \
                               util/upatch_resolve.c util/upatch_table.c \
-                              util/upatch_verify.c util/version_id.c \
-                              util/xdp.c $(FUZZ_SEAL) $(LIBBPF_A)
+                              util/upatch_verify.c util/uprobe_target.c \
+                              util/version_id.c \
+                              util/xdp.c $(FUZZ_SEAL) $(FUZZ_PACKAGE) \
+                              $(LIBBPF_A)
 # util/upatch_decode.c defines upatch_decode_map_signal(), which
 # builtin-upatch.c calls, with LuaJIT alone; upatch info runs no Lua.
 $(FUZZ_OUT)/fuzz-upatch-info: FUZZ_CFLAGS += $(TSS2_CFLAGS) $(LIBELF_CFLAGS) \
@@ -1442,7 +1463,8 @@ $(FUZZ_OUT)/fuzz-attest-report: testing/fuzz/fuzz-attest-report.c \
                                util/keys.c util/measured.c util/nv_writer.c \
                                util/options.c util/paths.c util/similar.c \
                                util/timefmt.c util/tpm.c util/tpm_wire.c \
-                               util/upatch.c util/version_id.c $(FUZZ_SEAL) \
+                               util/upatch.c util/upatch_pins.c \
+                               util/version_id.c $(FUZZ_SEAL) \
                                $(LIBBPF_A)
 $(FUZZ_OUT)/fuzz-attest-report: FUZZ_CFLAGS += $(TSS2_CFLAGS) $(LIBELF_CFLAGS)
 $(FUZZ_OUT)/fuzz-attest-report: FUZZ_LIBS += $(TSS2_LIBS) $(LIBBPF_A) \

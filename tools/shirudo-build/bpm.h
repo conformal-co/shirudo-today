@@ -77,6 +77,7 @@ struct bpm_build_upatch {
 	char type[16];
 	char load_target[PATH_MAX];
 	char unload_target[PATH_MAX];
+	char uprobe_root[PATH_MAX];	/* "" for the binaries' own paths */
 	char load_path[PATH_MAX];
 	char unload_path[PATH_MAX];
 	char name[UPATCH_NAME_MAX + 1];

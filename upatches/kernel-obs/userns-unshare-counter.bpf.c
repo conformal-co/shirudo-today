@@ -17,7 +17,7 @@ struct {
 	__uint(max_entries, 1);
 	__type(key, __u32);
 	__type(value, __u64);
-} userns_unshare_calls SEC(".maps");
+} unshare_calls SEC(".maps");
 
 SEC("fentry/ksys_unshare")
 int BPF_PROG(count_userns_unshare, unsigned long unshare_flags)
@@ -28,7 +28,7 @@ int BPF_PROG(count_userns_unshare, unsigned long unshare_flags)
 	if (!(unshare_flags & CLONE_NEWUSER))
 		return 0;
 
-	count = bpf_map_lookup_elem(&userns_unshare_calls, &zero);
+	count = bpf_map_lookup_elem(&unshare_calls, &zero);
 	if (count)
 		(*count)++;
 
