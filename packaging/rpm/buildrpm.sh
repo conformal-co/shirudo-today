@@ -5,16 +5,17 @@
 # Assemble one binary .rpm from an already-staged install tree (built by
 # `make install-target` / `install-operator` into a DESTDIR): generate a
 # spec whose %install copies the stage into the buildroot, list every
-# staged file, add the systemd scriptlets for the target role, then run
+# staged file, add the systemd scriptlets for the target and stock roles,
+# then run
 # rpmbuild -bb. Library dependencies come from rpm's ELF dependency
 # generator (sonames), so the package installs on any RPM distribution
 # that ships the same libraries. Driven by `make -C packaging binrpm-pkg`.
 #
-# usage: buildrpm.sh <target|operator> <stagedir> <version> <release> \
+# usage: buildrpm.sh <target|operator|stock> <stagedir> <version> <release> \
 #                    <arch> <maintainer> <output.rpm>
 set -eu
 if [ "$#" -ne 7 ]; then
-	printf 'usage: %s <target|operator> <stagedir> <version> <release> <arch> <maintainer> <out.rpm>\n' \
+	printf 'usage: %s <target|operator|stock> <stagedir> <version> <release> <arch> <maintainer> <out.rpm>\n' \
 	       "$0" >&2
 	exit 2
 fi
@@ -44,11 +45,28 @@ operator)
 	other=shirudo-target
 	short="signed-BPF lockdown LSM platform (operator tools)"
 	;;
+stock)
+	pkg=shirudo
+	other="shirudo-target shirudo-operator"
+	short="signed BPF upatches for stock distribution kernels"
+	;;
 *)
 	printf 'buildrpm: unknown role "%s"\n' "$role" >&2
 	exit 2
 	;;
 esac
+
+# Stock: the static binary ships without its symbols and debug info, as
+# distribution packages do (dh_strip, brp-strip); the build tree keeps
+# them.
+if [ "$role" = stock ]; then
+	"${STRIP:-strip}" --strip-unneeded "$stage/usr/bin/shirudo"
+	# The rpm enables shirudo.service through systemd's presets, as
+	# %systemd_post does: this file says enable, an admin's preset in
+	# /etc/systemd/system-preset can say otherwise.
+	install -d "$stage/usr/lib/systemd/system-preset"
+	printf 'enable shirudo.service\n' > "$stage/usr/lib/systemd/system-preset/80-shirudo.preset"
+fi
 
 command -v rpmbuild >/dev/null 2>&1 || {
 	printf 'buildrpm: rpmbuild not found; install rpm (Debian/Ubuntu) or rpm-build (Fedora)\n' >&2
@@ -73,7 +91,7 @@ dirs=$(cd "$stage" && find . -mindepth 1 -type d -path '*/shirudo*' | sed 's#^\.
 	# RPMs are the whole output, like the two debs.
 	printf '%%global debug_package %%{nil}\n'
 	printf '%%global _build_id_links none\n'
-	if [ "$role" = target ]; then
+	if [ "$role" = target ] || [ "$role" = stock ]; then
 		printf '%s\n' '%global __requires_exclude ^rtld[(]GNU_HASH[)]$'
 	fi
 	printf 'Name: %s\n' "$pkg"
@@ -89,7 +107,16 @@ dirs=$(cd "$stage" && find . -mindepth 1 -type d -path '*/shirudo*' | sed 's#^\.
 		printf 'Requires: bash, coreutils, clang >= 23, llvm, cryptsetup\n'
 	fi
 	printf '\n%%description\n'
-	if [ "$role" = target ]; then
+	if [ "$role" = stock ]; then
+		printf '%s\n' \
+"shirudo verifies, loads and enforces signed BPF upatches. This package" \
+"is the static build for stock distribution kernels (no patched kernel," \
+"no TPM): the shirudo binary and shirudo.service, which runs" \
+"'shirudo init' early on every boot to load the archived upatches again." \
+"Nothing is loaded until a certificate is trusted in /etc/shirudo/keys." \
+"The package changes neither the boot configuration nor the kernel's" \
+"LSM list."
+	elif [ "$role" = target ]; then
 		printf '%s\n' \
 "shirudo locks down the bpf() syscall via a BPF LSM so that only signed," \
 "in-kernel BPF loader programs can install BPF code, create maps or attach" \
@@ -162,6 +189,39 @@ exit 0
 %postun
 if [ "$1" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+exit 0
+EOF
+	fi
+	# Stock: as the deb. Enable on the first install, never start; an
+	# upgrade re-runs the idempotent init where the unit is active; the
+	# last removal disables it and leaves what is loaded until the next
+	# boot. %post is what %systemd_post expands to, written out: the
+	# build host (rpm on Debian) has no systemd rpm macros.
+	if [ "$role" = stock ]; then
+		cat <<'EOF'
+
+%post
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+if [ "$1" -eq 1 ] && command -v systemctl >/dev/null 2>&1; then
+	systemctl --no-reload preset shirudo.service >/dev/null 2>&1 || true
+fi
+exit 0
+
+%preun
+if [ "$1" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
+	systemctl --no-reload disable shirudo.service >/dev/null 2>&1 || true
+fi
+exit 0
+
+%postun
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+	if [ "$1" -ge 1 ]; then
+		systemctl try-restart shirudo.service >/dev/null 2>&1 || true
+	fi
 fi
 exit 0
 EOF

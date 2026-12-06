@@ -27,15 +27,19 @@ Install
 
    $ curl -fsSL https://shirudo.today/install | bash
    $ sudo shirudo status
-   $ sudo shirudo-uninstall
+   $ curl -fsSL https://shirudo.today/install | bash -s -- --uninstall
 
 The installer of shirudo.today runs as the user and asks for ``sudo``
-only for the changes that need root. It installs the binary, its
-signing certificate in ``/etc/shirudo/keys`` and a systemd unit that
-runs ``shirudo init`` at every boot, as `Set up a target`_ describes,
-and offers to enable the BPF LSM on the kernel command line; it reboots
-only when you answer yes. ``shirudo-uninstall`` takes back every change it made. Shields
-for kernel CVEs are published at https://registry.conformal.co.
+only for the changes that need root. On Ubuntu 24.04 and 26.04, Debian
+12 and 13 and RHEL 9 and 10 it adds shirudo.today's signed apt or dnf
+repository and installs its packages: ``shirudo`` (this profile's
+binary and a systemd unit that runs ``shirudo init`` at every boot, as
+`Set up a target`_ describes) and ``shirudo-setup``, which trusts the
+registry's certificate in ``/etc/shirudo/keys`` and offers to enable
+the BPF LSM on the kernel command line; it reboots only when you answer
+yes. ``sudo shirudo-setup --undo`` takes back every change setup made,
+and the packages go with ``apt purge`` or ``dnf remove``. Shields for
+kernel CVEs are published at https://registry.conformal.co.
 
 Build
 -----

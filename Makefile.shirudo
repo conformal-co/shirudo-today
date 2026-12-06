@@ -422,7 +422,7 @@ DEPS     := $(DEP_OBJS:.o=.d)
 
 # ----- top-level goals --------------------------------------------
 
-.PHONY: all install install-common install-target install-operator clean distclean \
+.PHONY: all install install-common install-target install-stock install-operator clean distclean \
 		test-helpers verity-test-helpers unit-tests quote-check \
         bpf libbpf
 
@@ -685,6 +685,10 @@ systemd/shirudo.service: systemd/shirudo.service.in
 	@printf '  GEN     $@\n'
 	$(Q)sed 's|@bindir@|$(bindir)|g' $< > $@
 
+systemd/shirudo-stock.service: systemd/shirudo-stock.service.in
+	@printf '  GEN     $@\n'
+	$(Q)sed 's|@bindir@|$(bindir)|g' $< > $@
+
 systemd/shirudo-initrd.service: systemd/shirudo-initrd.service.in
 	@printf '  GEN     $@\n'
 	$(Q)sed 's|@bindir@|$(bindir)|g' $< > $@
@@ -771,6 +775,18 @@ install-target: shirudo-target install-common systemd/shirudo.service \
 	$(Q)install -d $(DESTDIR)$(udevrulesdir)
 	$(Q)install -m 0644 systemd/90-shirudo-xdp-reconcile.rules \
 	    $(DESTDIR)$(udevrulesdir)/
+
+# Stock distribution kernels (STOCK_KERNEL=1): the static binary and the
+# reboot-persistence unit, installed as shirudo.service. No initrd half,
+# no runtime image and none of the periodic target units.
+install-stock: build/stock/shirudo install-common systemd/shirudo-stock.service
+	@printf '  INSTALL $(DESTDIR)$(bindir)/shirudo (static PIE, stock kernel)\n'
+	$(Q)install -d $(DESTDIR)$(bindir)
+	$(Q)install -m 0755 build/stock/shirudo $(DESTDIR)$(bindir)/shirudo
+	@printf '  INSTALL $(DESTDIR)$(systemdunitdir)/shirudo.service\n'
+	$(Q)install -d $(DESTDIR)$(systemdunitdir)
+	$(Q)install -m 0644 systemd/shirudo-stock.service \
+	    $(DESTDIR)$(systemdunitdir)/shirudo.service
 
 install-operator: install shirudo-build quote-check $(VMLINUX_H) $(BPF_LIBBPF_HEADERS) $(BPF_LIB_HEADERS)
 	@printf '  INSTALL $(DESTDIR)$(libexecdir)/shirudo/shirudo-build\n'
@@ -1521,6 +1537,7 @@ clean:
 	    build/fuzz-afl-cmplog
 	$(Q)rm -f $(DEPS) testing/helper/*.d
 	$(Q)rm -f $(BPF_OBJS) $(VMLINUX_H) systemd/shirudo.service \
+	    systemd/shirudo-stock.service \
 	    systemd/shirudo-initrd.service \
 	          systemd/shirudo-map-export.service \
 	          systemd/shirudo-keepalive.service \

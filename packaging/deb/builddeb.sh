@@ -4,16 +4,17 @@
 #
 # Assemble one .deb from an already-staged install tree (built by
 # `make install-target` / `install-operator` into a DESTDIR): write
-# DEBIAN/control plus, for the target role, the systemd maintainer
-# scripts, then invoke dpkg-deb. Driven by `make -C packaging bindeb-pkg`.
+# DEBIAN/control plus, for the target and stock roles, the systemd
+# maintainer scripts, then invoke dpkg-deb. Driven by
+# `make -C packaging bindeb-pkg`.
 #
-# usage: builddeb.sh <target|operator> <stagedir> <version> <arch> \
+# usage: builddeb.sh <target|operator|stock> <stagedir> <version> <arch> \
 #                    <maintainer> <output.deb>
 
 set -eu
 
 if [ "$#" -ne 6 ]; then
-	printf 'usage: %s <target|operator> <stagedir> <version> <arch> <maintainer> <out.deb>\n' \
+	printf 'usage: %s <target|operator|stock> <stagedir> <version> <arch> <maintainer> <out.deb>\n' \
 	       "$0" >&2
 	exit 2
 fi
@@ -51,11 +52,24 @@ operator)
 	bins="$stage/usr/bin/shirudo $stage/usr/libexec/shirudo/shirudo-build"
 	short="signed-BPF lockdown LSM platform (operator tools)"
 	;;
+stock)
+	pkg=shirudo
+	other="shirudo-target, shirudo-operator"
+	bins="$stage/usr/bin/shirudo"
+	short="signed BPF upatches for stock distribution kernels"
+	;;
 *)
 	printf 'builddeb: unknown role "%s"\n' "$role" >&2
 	exit 2
 	;;
 esac
+
+# Stock: the static binary ships without its symbols and debug info, as
+# distribution packages do (dh_strip, brp-strip); the build tree keeps
+# them.
+if [ "$role" = stock ]; then
+	"${STRIP:-strip}" --strip-unneeded "$stage/usr/bin/shirudo"
+fi
 
 depends=$("$here/depends.sh" $bins || true)
 if [ "$role" = operator ]; then
@@ -80,7 +94,16 @@ mkdir -p "$stage/DEBIAN"
 	printf 'Conflicts: %s\n' "$other"
 	printf 'Replaces: %s\n' "$other"
 	printf 'Description: %s\n' "$short"
-	if [ "$role" = target ]; then
+	if [ "$role" = stock ]; then
+		printf '%s\n' \
+" shirudo verifies, loads and enforces signed BPF upatches. This package" \
+" is the static build for stock distribution kernels (no patched kernel," \
+" no TPM): the shirudo binary and shirudo.service, which runs" \
+" 'shirudo init' early on every boot to load the archived upatches again." \
+" Nothing is loaded until a certificate is trusted in /etc/shirudo/keys." \
+" The package changes neither the boot configuration nor the kernel's" \
+" LSM list."
+	elif [ "$role" = target ]; then
 		printf '%s\n' \
 " shirudo locks down the bpf() syscall via a BPF LSM so that only signed," \
 " in-kernel BPF loader programs can install BPF code, create maps or attach" \
@@ -152,6 +175,46 @@ EOF
 set -e
 if { [ "$1" = remove ] || [ "$1" = purge ]; } && \
    command -v systemctl >/dev/null 2>&1; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+exit 0
+EOF
+	chmod 0755 "$stage/DEBIAN/postinst" "$stage/DEBIAN/prerm" \
+	           "$stage/DEBIAN/postrm"
+fi
+
+# Stock: enable shirudo.service on the first install only (an admin's
+# disable survives upgrades) and never start it from dpkg: it loads
+# nothing until a certificate is trusted, and trusting one is the
+# operator's step. An upgrade re-runs the idempotent init with the new
+# binary where the unit is active. Removal disables the unit; what is
+# loaded stays loaded until the next boot.
+if [ "$role" = stock ]; then
+	cat > "$stage/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+	if [ -z "$2" ]; then
+		systemctl enable shirudo.service >/dev/null 2>&1 || true
+	else
+		systemctl try-restart shirudo.service >/dev/null 2>&1 || true
+	fi
+fi
+exit 0
+EOF
+	cat > "$stage/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && command -v systemctl >/dev/null 2>&1; then
+	systemctl --no-reload disable shirudo.service >/dev/null 2>&1 || true
+fi
+exit 0
+EOF
+	cat > "$stage/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -d /run/systemd/system ]; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 exit 0

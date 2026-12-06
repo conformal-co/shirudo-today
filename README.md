@@ -109,11 +109,12 @@ shirudo loads unchanged on the stock-kernel profile.
 ```console
 curl -fsSL https://shirudo.today/install | bash
 sudo shirudo status
-sudo shirudo-uninstall    # removes it again
+curl -fsSL https://shirudo.today/install | bash -s -- --uninstall    # removes it again
 ```
 
 Run the installer as your user: it asks for `sudo` itself where it needs
-root. Shields for kernel CVEs are published at
+root. It installs shirudo.today's signed apt or dnf packages on Ubuntu
+24.04 and 26.04, Debian 12 and 13 and RHEL 9 and 10. Shields for kernel CVEs are published at
 [registry.conformal.co](https://registry.conformal.co).
 
 To build from source instead:

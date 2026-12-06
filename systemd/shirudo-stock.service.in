@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 Authors of shirudo
+#
+# shirudo reboot-persistence unit for stock distribution kernels
+# (make STOCK_KERNEL=1), installed as shirudo.service.
+#
+# bpffs pins do not survive a reboot: this runs `shirudo init` early in
+# every boot, which loads the signed upatches archived under
+# /var/lib/shirudo/upatches again. There is no initrd half and no runtime
+# image on a stock kernel. It is skipped while /etc/shirudo/keys holds no
+# certificate, since nothing could be loaded. Upatches that attach to LSM
+# hooks load only while bpf is in the kernel's active LSM list; the others
+# do without it.
+
+[Unit]
+Description=shirudo: load the signed upatches again (stock kernel)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target sysinit.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+RequiresMountsFor=/var/lib/shirudo
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# A hung init must not hang the boot.
+TimeoutStartSec=120
+SyslogIdentifier=shirudo
+LimitMEMLOCK=infinity
+KeyringMode=inherit
+Environment=SHIRUDO_INIT_ARGS=
+EnvironmentFile=-/etc/shirudo/init.env
+# A proxy for registry access (root only: it may hold credentials).
+EnvironmentFile=-/etc/shirudo/proxy.env
+ExecCondition=/bin/sh -c 'for f in /etc/shirudo/keys/*.der; do [ -f "$$f" ] && exit 0; done; exit 1'
+ExecStart=@bindir@/shirudo init $SHIRUDO_INIT_ARGS
+
+[Install]
+WantedBy=sysinit.target
