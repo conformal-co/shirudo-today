@@ -121,7 +121,8 @@ bytes, and writes the raw signature; ``shirudo-build`` checks it against
 the certificate before it writes anything.
 :src:`tools/signers/` has three:
 
-- ``gcp-kms-mldsa``: Cloud KMS, a key version of algorithm
+- ``gcp-kms-mldsa``: Cloud KMS through ``gcloud kms asymmetric-sign``
+  (gcloud 594 or later), a key version of algorithm
   ``PQ_SIGN_ML_DSA_87``, named by ``SHIRUDO_KMS_KEY_VERSION``; the token
   is ``GOOGLE_OAUTH_ACCESS_TOKEN`` or ``gcloud``'s. The caller needs
   ``roles/cloudkms.signer`` on the key.
