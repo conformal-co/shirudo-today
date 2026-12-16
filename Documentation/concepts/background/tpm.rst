@@ -38,11 +38,12 @@ Table 1 lists the TPM objects shirudo uses.
      - Authorizes each extension of the register. A new key every
        host boot.
    * - :term:`Attestation key <attestation key>`
-     - ECC NIST P-256 primary key, endorsement hierarchy
+     - ECC NIST P-384 primary key, endorsement hierarchy
      - Signs quotes and NV certifications. The same key for the life
        of the TPM's endorsement seed.
    * - :term:`Endorsement key <endorsement key>`
-     - RSA 2048 or ECC NIST P-256 primary key, endorsement hierarchy
+     - ECC NIST P-384 primary key named with SHA-384, or RSA 2048,
+       endorsement hierarchy
      - Ties the :term:`attestation key` to a certified TPM through credential
        activation.
    * - PCR 9
@@ -147,12 +148,14 @@ endorsement authorization to use it. It cannot sign. It decrypts
 secrets that were encrypted to it, which is how credential activation,
 described below, proves where another key lives.
 
-``shirudo attest`` reads the EK certificate, the ECC one first, and
-creates the EK of the certificate's type from the TCG default
-template. If no certificate is found it creates the default ECC EK.
+``shirudo attest`` reads the EK certificate, the P-384 one at
+``0x01C00016`` first, and creates the EK of the certificate's type, the
+P-384 one from the TCG high-range template and the RSA 2048 one from
+the low-range one. If no certificate is found it creates the P-384 EK.
+It leaves the P-256 EK alone.
 The :term:`evidence` carries the EK's public area and the certificate.
 ``shirudo attest challenge`` checks that the public area is the
-TCG default template under the endorsement policy and that the
+TCG template of its type under the endorsement policy and that the
 certificate describes that key. With ``--ek-ca`` it also checks
 that the certificate chains to those issuers. Otherwise the
 :term:`operator` pins the EK with ``--ek-name``, or accepts any EK
@@ -170,8 +173,8 @@ outside data that could pass for one. A structure that starts with
 that value and carries a valid signature by a restricted key came from
 the TPM that holds the key.
 
-shirudo's :term:`attestation key` (AK) is an ECC NIST P-256 primary key in the
-endorsement hierarchy that signs with ECDSA and SHA-256. Its attributes
+shirudo's :term:`attestation key` (AK) is an ECC NIST P-384 primary key in the
+endorsement hierarchy that signs with ECDSA and SHA-384. Its attributes
 are ``fixedTPM``, ``fixedParent``, ``sensitiveDataOrigin``,
 ``userWithAuth``, ``restricted`` and ``sign``, and it has no
 authorization value and no policy. ``shirudo attest`` creates the AK
@@ -249,12 +252,13 @@ because a typical Linux system has no PCR that are not used already.
 Authorization and sessions
 --------------------------
 
-Each TPM connection creates the standard ECC :term:`endorsement key`
-and uses it to salt SHA-256 HMAC and policy sessions. ``init`` freezes
-the EK's Name in the :term:`identity map` during trusted initrd setup.
-Later connections require that same Name. Initial EK creation uses the
-empty endorsement authorization before a session is established and
-trusts the TPM device.
+Each TPM connection creates the session key, a P-384 primary in the
+endorsement hierarchy made from the ECC :term:`endorsement key`
+template, and uses it to salt SHA-256 HMAC and policy sessions.
+``init`` freezes the key's Name in the :term:`identity map` during
+trusted initrd setup. Later connections require that same Name.
+Creating the session key uses the empty endorsement authorization
+before a session is established and trusts the TPM device.
 
 The HMAC session authorizes key creation, definition and deletion of
 the :term:`measurement register`, register reads and signing. The owner
@@ -288,9 +292,11 @@ through the authenticated session and compares the session's digest
 with the policy it computed in software. The next section explains how
 these conditions protect the register.
 
-Credential activation uses a separate policy session for the
-:term:`endorsement key`. shirudo satisfies that policy with
-``TPM2_PolicySecret``, using the empty endorsement-hierarchy authorization.
+Credential activation authorizes the P-384 :term:`endorsement key` with
+its empty authorization, which its ``userWithAuth`` attribute allows.
+For an RSA one it satisfies the key's policy with ``TPM2_PolicySecret``
+in a separate policy session, using the empty endorsement-hierarchy
+authorization.
 
 Salted policy sessions authenticate successful extension replies. The
 sessions do not encrypt command parameters. The TPM signatures on
@@ -369,7 +375,7 @@ The signature alone does not keep other processes out. The bytes the
 writer key derives from are not a secret, so any process that recreates
 the key could ask the TPM to sign. An LSM hook in the kernel keeps
 them out. The companion kernel change in the
-:src:`testing/kernel/`
+:src:`kernel/`
 adds an LSM hook, ``tpm_command``, that sees every command written to
 ``/dev/tpm0`` or ``/dev/tpmrm0`` before the driver sends or queues it.
 shirudo's ``lsm/tpm_command``
@@ -443,17 +449,17 @@ Name, and releases the secret only when the Name matches.
 
 ``shirudo attest challenge`` computes the credential on the
 :term:`operator host`. It draws a random 32-byte credential and a seed,
-which it wraps
-with RSA-OAEP under the label ``IDENTITY`` for an RSA EK or derives
-from an ephemeral ECDH agreement on P-256 for an ECC EK. From the seed
-it derives an AES-128-CFB key and an HMAC key with the TPM's key
-derivation function. On the :term:`target`, ``shirudo attest --challenge``
-calls ``TPM2_ActivateCredential`` to recover the challenge secret for the
-loaded AK and includes the result in the :term:`evidence` document.
-On the operator host, ``attest verify --expect-credential`` compares it.
+which it derives from an ephemeral P-384 ECDH with the EK under the
+label ``IDENTITY``, or for an RSA EK wraps with RSA-OAEP under that
+label. From the seed it derives an AES-CFB key and an HMAC key with the
+TPM's key derivation function, in the EK's name algorithm. On the
+:term:`target`, ``shirudo attest --challenge`` calls
+``TPM2_ActivateCredential`` to recover the challenge secret for the
+loaded AK and includes the result in the :term:`evidence` document. On
+the operator host, ``attest verify --expect-credential`` compares it.
 Together with the attribute checks on the AK, this shows that the key
-that signed the evidence is a restricted key fixed in the TPM
-that holds the EK.
+that signed the evidence is a restricted key fixed in the TPM that holds
+the EK.
 
 Reset count and clock
 ---------------------
@@ -535,8 +541,8 @@ The :doc:`/security/threat-model` gives the full analysis of each of
 these.
 
 - The first TPM contact in the authenticated initrd is trusted.
-  ``init`` pins the ECC endorsement primary used to salt later HMAC
-  and policy sessions. Successful replies and measurement readbacks are
+  ``init`` pins the P-384 endorsement primary used to salt later
+  HMAC and policy sessions. Successful replies and measurement readbacks are
   authenticated, but a substituted device can still drop requests and
   deny service. See :doc:`/internals/measurement-register`.
 - The owner authorization is protected in transit by HMAC authorization,
@@ -555,10 +561,10 @@ these.
 - A TPM restart without a reboot stops shirudo's commands until the
   next reboot, and a resume leaves a pending config activation pending
   until then (Table 2).
-- The algorithms are classical: ECDSA P-256 for the AK, RSA-3072 for
-  the writer key, RSA 2048 or P-256 for the EK. Version 185 of the
-  TPM 2.0 library specification adds ML-DSA and ML-KEM, but shirudo
-  does not yet use them. See :doc:`pqc`.
+- The algorithms are classical: ECDSA P-384 for the AK, RSA-3072 for
+  the writer key, P-384 or RSA 2048 for the EK. Version 185 of the TPM 2.0
+  library specification adds ML-DSA and ML-KEM, but shirudo does not
+  yet use them. See :doc:`pqc`.
 - An EK is only as trustworthy as its certificate chain or the
   enrollment pin. Virtual TPMs usually have no EK certificate.
 - ``attest verify`` warns but proceeds without ``--ak-name``, so the

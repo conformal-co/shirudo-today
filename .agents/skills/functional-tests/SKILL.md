@@ -52,7 +52,9 @@ testing help` lists it, to the families the case `the runners split
 the tests by number` of `testing/functional/build/t1007-test-vm-cli.sh`
 compares, and to the family tables of `testing.rst` and
 `test-coverage.rst`. CI's `functional-ci-4` shard takes it,
-`functional-ci-3` one named `bpm-*`.
+`functional-ci-3` one named `bpm-*`. A family too slow for both goes
+in `NAMED_FAMILIES` of `testing/Makefile`, as `bpm-limit` does, and
+then runs only as `make -C testing functional/<family>`.
 
 ## Operator tests
 
@@ -85,8 +87,8 @@ without root, `$SHIRUDO_BIN` or an attached LSM. The guest's
 | `SHIRUDO_TEST_RESULTS` | `/mnt/shirudo-out/verity`, `result/verity/` on the host |
 
 `integration-lib.sh` gives `require_loaded <fixture>` (loads a signed
-fixture unless its pins exist), `report_field <key>` (a top-level field
-of a `--report=-` document on stdin), `runtime_binary`, `keyring_mode`,
+fixture unless its pins exist), `report_field <key>` (a field of a JSON
+document on stdin, `a.b` for one in an object), `runtime_binary`,
 `fifo_release <fifo>`, and the `tree_*` helpers that `t7101` to `t7103`
 share.
 
@@ -96,8 +98,8 @@ share.
 - The tests of a family share one VM in number order, and state under
   `/var/lib/shirudo` is sealed, so nothing a test leaves there goes
   away. Unload in the `EXIT` trap what the test loaded, with
-  `"$SHIRUDO_BIN" upatch unload <fixture>.unload.upatch --no-precheck`
-  as `t8101` does. A probe that may damage labeled state works on the scratch
+  `"$SHIRUDO_BIN" upatch unload <fixture>.unload.upatch` as `t8101`
+  does. A probe that may damage labeled state works on the scratch
   image of `t6111-seal-scratch.sh`, never on `/var/lib/shirudo`.
 - A target test never skips: `run-target-tests.sh` fails a test that
   prints `1..0 # SKIP` with `required target test was skipped`. Its
@@ -140,6 +142,13 @@ share.
   `TEST_HELPERS` entry in `Makefile.shirudo`; one a target test runs is
   also in the helper list of `build-bundle-payload.sh`. `make` alone
   does not rebuild helpers: `make -C testing test-helpers`.
+- A mock service a target command calls, as `enroll-mock.py` is for
+  `attest enroll` in `t4105` and `tree-mock.py` for `bpm tree sync` in
+  `t7119`, runs no `shirudo` command while it answers: the target
+  command holds the config operation lock that every `shirudo` command
+  on the target waits for. `t4105` makes the challenge before `attest
+  enroll` and verifies the answers after it, and `t7119` reads the
+  queries the service kept after the sync.
 
 ## Harness traps
 
@@ -219,7 +228,7 @@ skill).
    `make -j` boots several families on one bundle.
 
 A test run by hand in an interactive VM is no verdict. That VM enables
-the timers, and the map export runs every 5 seconds and takes the config
+the timers, and the map export runs every 60 seconds and takes the config
 operation lock, so a command there can print `waiting for another
 shirudo command to release the config operation lock` or fail after 30
 seconds with `Resource temporarily unavailable`. It keeps what earlier

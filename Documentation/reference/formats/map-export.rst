@@ -86,7 +86,12 @@ Undecoded body
        ``value_type_def`` when known.
    * - ``entries``
      - Each with ``key`` and ``value``, or for per-CPU maps ``key``,
-       ``values_per_cpu`` and ``sum``, formatted from BTF.
+       ``values_per_cpu`` and ``sum``, formatted from BTF. Each is a
+       string, as the text shows it, so a 64-bit integer keeps every
+       digit a JSON number would round away; read an integer with base
+       0, as it can be decimal or ``0x`` hexadecimal. A value that is
+       not 1, 2, 4 or 8 bytes wide has no sum: ``sum`` is ``null`` in a
+       JSON line and left out of an OTLP body.
 
 Map metrics
 -----------
@@ -119,10 +124,10 @@ error as ``otel: selected <signal> for <type> map <name>: <reason>``.
 S3 snapshots
 ------------
 
-When a decoded map's document fails with ``E2BIG`` and an S3 URI is
-set (``--s3-uri=<uri>`` or ``map_export.s3_uri``), shirudo uploads the
-snapshot to S3 and sends a reference log record instead. Undecoded,
-skipped and truncated maps are not uploaded.
+When a decoded map's document fails with ``E2BIG`` and
+``map_export.s3_uri`` is set, shirudo uploads the snapshot to S3 and
+sends a reference log record instead. Undecoded, skipped and truncated
+maps are not uploaded.
 ``map_export.s3_uri`` requires ``map_export.otel_endpoint``.
 
 .. list-table::
@@ -210,12 +215,17 @@ JSON lines
 
 ``map_export.json_path`` or ``upatch map --json=<path>`` appends one line
 per map to a file, instead of OTLP or besides it. The line is the JSON
-value the map's decoder returns, not an OTLP document. A map without a
-decoder has no line: ``upatch map`` reports ``<upatch>/<map> has no
-decoder, and --json writes what a decoder returns`` for it and exits 1
-once the other maps are handled. ``map_export.json_path`` must be an
-absolute path. A file or directory that carries shirudo's seal label is
-refused. A new file gets mode ``0644``.
+value the map's decoder returns, not an OTLP document, as the decoder
+wrote it: a decoder whose lines must say which upatch and map they come
+from puts the names in. A Lua number cannot hold every 64-bit integer,
+so a decoder gets and writes a 64-bit value as a decimal string and a
+narrower integer as a number, and one record can hold both. The keys of
+each object come in the byte order of their text, ``schema`` first. A
+map without a decoder has a line too: the object of `Undecoded body`_,
+with ``schema`` (1) and ``upatch`` before its keys.
+``map_export.json_path`` must be an absolute path. A file or directory
+that carries shirudo's seal label is refused. A new file gets mode
+``0644``.
 
 Related
 -------

@@ -90,7 +90,7 @@ Build and sign it
    .. code-block:: console
 
       operator$ shirudo build build/tutorial/sleep-count.bpf.c --keys-dir "$KEYS" -o build/tutorial/sleep-count.upatch
-      wrote build/tutorial/sleep-count.upatch (insns=1184 sig=4853 data=3024 sections=2 maps=1 progs=1 decoders=0 name=sleep-count)
+      build: wrote build/tutorial/sleep-count.upatch, upatch sleep-count, 1 program, 1 map, 0 decoders, 1184 loader instructions
 
    Run from the checkout root, the helper finds the libbpf headers in
    :src:`vendor/libbpf` and the kernel types in ``vendor/linux/vmlinux.h``.
@@ -103,15 +103,15 @@ Build and sign it
    .. code-block:: console
 
       operator$ shirudo upatch info build/tutorial/sleep-count.upatch
-      File:                  build/tutorial/sleep-count.upatch
+      Path:                  build/tutorial/sleep-count.upatch
       Name:                  sleep-count
-      Type:                  LOAD
+      Type:                  load
       Payload type:          bpf
-      Version:               1
+      Format version:        1
       Payload sha256:        d7eaea457b679a8e9a6d4a8708ded501c6a3f604c8756388d9e5e4d6f2922c6f
       ...
 
-   Check that ``Name`` is ``sleep-count`` and ``Type`` is ``LOAD``.
+   Check that ``Name`` is ``sleep-count`` and ``Type`` is ``load``.
 
 3. Keep its payload digest:
 
@@ -124,7 +124,7 @@ Build and sign it
    .. code-block:: console
 
       operator$ shirudo build --unload sleep-count --payload-sha256 "$COUNT_PAYLOAD" --keys-dir "$KEYS" -o build/tutorial/sleep-count.unload.upatch
-      wrote build/tutorial/sleep-count.unload.upatch (insns=1320 sig=4853 data=2808 sections=2 maps=1 progs=1 decoders=0 name=sleep-count UNLOAD)
+      build: wrote build/tutorial/sleep-count.unload.upatch, unload directive of sleep-count, 1 program, 1 map, 0 decoders, 1320 loader instructions
 
 Load it and read the map
 ------------------------
@@ -135,10 +135,10 @@ Load it and read the map
 
       target# shirudo upatch load /workspace/shirudo/build/tutorial/sleep-count.upatch
       upatch load: signed loader accepted, keyring 272801410, 148 instructions
-      upatch load: loader ran, 1 maps and 1 programs
+      upatch load: loader ran, 1 map and 1 program
       upatch load: program 0 (fentry) pinned at /run/shirudo/bpffs/upatches/sleep-count/link
       upatch load: map 0 (calls) pinned at /run/shirudo/bpffs/upatches/sleep-count/maps/calls
-      upatch load: sleep-count loaded, 1 programs, keyring 272801410
+      upatch load: sleep-count loaded, 1 program, keyring 272801410
       upatch load: sleep-count measured, register 88e45b0c80b0ffe83d471b6372402082a5dcf82173adc5c4bdd631039fe4609c
 
    The loader created the map and the program in the kernel. shirudo
@@ -156,27 +156,28 @@ Load it and read the map
 
       target# shirudo upatch map
       Pinned maps (1):
-        UPATCH                 MAP              TYPE               ENTRIES
-        sleep-count            calls            array              max=1
+        UPATCH                    MAP    TYPE   MAX ENTRIES
+        sleep-count               calls  array  1
 
 4. Read the map:
 
-   .. guide-check: match ^\s*->\s+([3-9]|[1-9][0-9]+)$
+   .. guide-check: match ^\s*Value:\s+([3-9]|[1-9][0-9]+)$
 
    .. code-block:: console
 
       target# shirudo upatch map sleep-count calls
-      Name:                  sleep-count
+      upatch:                sleep-count
       Map:                   calls
       Type:                  array
       Max entries:           1
-      Entries:               1 of 1
+      Entries read:          1
+      Truncated:             no
       Key type:              unsigned int (4 B)
       Value type:            unsigned long long (8 B)
 
-      Contents:
-        key = 0
-           -> 3
+      Contents (1):
+        Key:                   0
+        Value:                 3
 
    The value is the number of calls so far. It counts every caller on
    the guest, not only your ``sleep`` commands, so yours can be higher.

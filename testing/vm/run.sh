@@ -4,18 +4,18 @@
 #
 # Boot an Ubuntu guest with a selected Linux kernel and an swtpm vTPM.
 # In test mode it runs the target tests of the family TEST_VM_SUITE names,
-# or the TPM register tests for "register"; in serve mode the guest only
-# prepares itself and the host runs the family's target tests in it over
-# SSH; in interactive mode it prepares the guest and leaves QEMU and swtpm
-# running. Node mode boots another node of the end2end suite, with the role
-# TEST_VM_NODE_ROLE names, core by default or edge: prepared like the
-# suite's VM, with no tests and no timers, and left running until
-# TEST_VM_TIMEOUT or a --stop.
+# the TPM register tests for "register", or for "signer-algorithm" the
+# check that init refuses a boot config that vouches for a signer whose
+# key is not ML-DSA-87; in serve mode the guest only prepares itself and
+# the host runs the family's target tests in it over SSH; in interactive
+# mode it prepares the guest and leaves QEMU and swtpm running. Node mode
+# boots another node of the end2end suite, with the role TEST_VM_NODE_ROLE
+# names, core by default or edge: prepared like the suite's VM, with no
+# tests and no timers, and left running until TEST_VM_TIMEOUT or a --stop.
 #
 # VM_MODE=test|serve|interactive|node selects the mode. VM_NAME optionally
 # selects a stable state directory; if omitted, a unique name is allocated
-# atomically. VM_TENANT is used as the map-export tenant when OTEL export is
-# enabled. VM_VERBOSE=1 streams the QEMU output of a VM that runs tests to
+# atomically. VM_VERBOSE=1 streams the QEMU output of a VM that runs tests to
 # the terminal as well as the console log.
 #
 # TEST_VM_SERVE_COMMAND names a program a serve-mode VM runs on the host,
@@ -102,7 +102,6 @@ VM_INITRD_MODULES="${TEST_VM_INITRD_MODULES:-base systemd systemd-initrd dracut-
 INITRD=""
 VM_VERBOSE="${VM_VERBOSE:-0}"
 VM_NAME_REQUEST="${VM_NAME:-}"
-VM_TENANT="${VM_TENANT:-}"
 VM_SSH_COMMAND="${VM_SSH_COMMAND:-}"
 SSH_PORT_REQUEST="${TEST_VM_SSH_PORT:-}"
 PRIVATE_DIR="${TEST_VM_PRIVATE_DIR:-}"
@@ -116,7 +115,6 @@ else
 	KERNEL_ARTIFACT_DIR="$KERNEL_ARTIFACT_INPUT"
 fi
 MAP_EXPORT_ENDPOINT="${TEST_VM_MAP_EXPORT_ENDPOINT:-}"
-LEGACY_MAP_EXPORT_TENANT_ID="${TEST_VM_MAP_EXPORT_TENANT_ID:-}"
 MAP_EXPORT_INSECURE="${TEST_VM_MAP_EXPORT_INSECURE:-}"
 MAP_EXPORT_CA="${TEST_VM_MAP_EXPORT_CA:-}"
 OCI_CA="${TEST_VM_OCI_CA:-}"
@@ -127,7 +125,6 @@ BPM_OCI_INDEX_REPOSITORY="${TEST_VM_BPM_OCI_INDEX_REPOSITORY:-}"
 BPM_OCI_INDEX_CERT="${TEST_VM_BPM_OCI_INDEX_CERT:-}"
 BPM_OCI_SOURCE="default"
 BPM_OCI_ENDPOINT=""
-MAP_EXPORT_TENANT_ID=""
 MAP_EXPORT_ENABLED=0
 RUN_DIR=""
 SSH_DIR=""
@@ -231,11 +228,15 @@ validate_mode()
 		[[ "$VM_MODE" == test && "$VM_INITRD" == 0 && "$SKIP_SEAL" == 0 ]] ||
 			die "register suite requires test mode without a production initrd"
 		;;
+	signer-algorithm)
+		[[ "$VM_MODE" == test ]] ||
+			die "signer-algorithm suite requires test mode"
+		;;
 	end2end) ;;
 	*)
 		[[ "$VM_SUITE" =~ ^[a-z0-9-]+$ &&
 		   -d "$REPO_ROOT/testing/functional/$VM_SUITE" ]] ||
-			die "TEST_VM_SUITE must be register, end2end or a directory of testing/functional: $VM_SUITE"
+			die "TEST_VM_SUITE must be register, signer-algorithm, end2end or a directory of testing/functional: $VM_SUITE"
 		;;
 	esac
 	case "$SKIP_SEAL" in
@@ -264,23 +265,12 @@ validate_map_export()
 {
 	local configured=0
 
-	if [[ -n "$VM_TENANT" && -n "$LEGACY_MAP_EXPORT_TENANT_ID" &&
-	      "$VM_TENANT" != "$LEGACY_MAP_EXPORT_TENANT_ID" ]]; then
-		die "VM_TENANT and TEST_VM_MAP_EXPORT_TENANT_ID conflict"
-	fi
-	if [[ -z "$VM_TENANT" ]]; then
-		VM_TENANT="$LEGACY_MAP_EXPORT_TENANT_ID"
-	fi
-	MAP_EXPORT_TENANT_ID="$VM_TENANT"
-
 	[[ -n "$MAP_EXPORT_ENDPOINT" ]] && configured=$((configured + 1))
 	[[ -n "$MAP_EXPORT_INSECURE" ]] && configured=$((configured + 1))
 	[[ -n "$MAP_EXPORT_CA" ]] && configured=$((configured + 1))
 	if (( configured == 0 )); then
 		return
 	fi
-	[[ -n "$MAP_EXPORT_TENANT_ID" ]] ||
-		die "TEST_VM_MAP_EXPORT_ENDPOINT and VM_TENANT must be set together"
 	[[ -n "$MAP_EXPORT_ENDPOINT" ]] ||
 		die "TEST_VM_MAP_EXPORT_CA and TEST_VM_MAP_EXPORT_INSECURE require TEST_VM_MAP_EXPORT_ENDPOINT"
 	if [[ -z "$MAP_EXPORT_INSECURE" ]]; then
@@ -310,8 +300,6 @@ validate_map_export()
 		die "TEST_VM_MAP_EXPORT_ENDPOINT is too long"
 	[[ "$MAP_EXPORT_ENDPOINT" != *[[:space:]]* ]] ||
 		die "TEST_VM_MAP_EXPORT_ENDPOINT must not contain whitespace"
-	[[ "$MAP_EXPORT_TENANT_ID" =~ ^[A-Za-z0-9._-]{1,128}$ ]] ||
-		die "VM_TENANT must contain 1..128 characters from A-Z, a-z, 0-9, '.', '_', '-'"
 	MAP_EXPORT_ENABLED=1
 }
 
@@ -423,6 +411,7 @@ print_dependency_install_command()
 	printf '  %s\n' "$(test_vm_install_cmd "$@")"
 }
 
+# check_host_dependencies COMMAND:DEB-PACKAGE:RPM-PACKAGE...
 check_host_dependencies()
 {
 	local command_name
@@ -434,7 +423,7 @@ check_host_dependencies()
 	local -a missing_packages=()
 	local -A package_seen=()
 
-	for requirement in "${HOST_DEPENDENCIES[@]}"; do
+	for requirement in "$@"; do
 		IFS=: read -r command_name deb_package rpm_package <<<"$requirement"
 		package="$(test_vm_pkg "$deb_package" "$rpm_package")"
 		if ! have_command "$command_name"; then
@@ -512,6 +501,11 @@ validate_host_bundle()
 	runtime_image="$RUNTIME_CACHE_DIR/$runtime_key.qcow2"
 	[[ -s "$runtime_image" ]] ||
 		die "prepared runtime image is missing: $runtime_image; run 'make -C testing bundle'"
+	# The host runs shirudo for a VM with an initrd, where a failure would
+	# leave the VM's state behind.
+	[[ "$VM_INITRD" == 0 ]] ||
+		"$TEST_VM_HOST_BUNDLE/root/usr/local/bin/shirudo" version >/dev/null ||
+		die "the bundle's shirudo does not run here; if it cannot lock memory, raise the limit with: sudo prlimit --pid \$\$ --memlock=unlimited:unlimited"
 }
 
 # A node is stopped from outside, so its counters are asked for first. A
@@ -560,7 +554,7 @@ merge_enroll_files()
 import json, sys
 nodes = [n for path in sys.argv[2:] for n in json.load(open(path))["nodes"]]
 with open(sys.argv[1], "w") as f:
-    f.write('{"source": "test-vm", "nodes": [\n')
+    f.write('{"source": "test-vm", "tenant": "acme", "nodes": [\n')
     f.write(",\n".join(" " + json.dumps(n) for n in nodes))
     f.write("\n]}\n")
 PY
@@ -811,14 +805,6 @@ stop_pid_file()
 	rm -f -- "$pidfile"
 }
 
-check_access_dependency()
-{
-	local command_name="$1"
-
-	command -v "$command_name" >/dev/null 2>&1 ||
-		die "missing host command: $command_name"
-}
-
 select_named_run_dir()
 {
 	[[ -n "$VM_NAME_REQUEST" ]] ||
@@ -881,7 +867,7 @@ require_running_vm()
 run_console()
 {
 	require_running_vm
-	check_access_dependency socat
+	check_host_dependencies socat:socat:socat
 	[[ -S "$RUN_DIR/console.sock" ]] ||
 		die "VM '$VM_NAME' has no serial console socket"
 	log "attaching to VM console: $VM_NAME (Ctrl-] detaches)"
@@ -989,7 +975,7 @@ run_ssh()
 		VM_NAME_REQUEST="$VM_NAME"
 	fi
 	require_running_vm
-	check_access_dependency ssh
+	check_host_dependencies ssh:openssh-client:openssh-clients
 	SSH_DIR="${RUN_DIR}/ssh"
 	SSH_KEY="$SSH_DIR/id_ed25519"
 	[[ ! -s "$RUN_DIR/ssh.key" ]] || SSH_KEY="$(<"$RUN_DIR/ssh.key")"
@@ -1384,7 +1370,7 @@ build_initrd()
 	trusted="$work_dir/trusted"
 	mkdir -p "$trusted"
 	fp="$("$TEST_VM_HOST_BUNDLE/root/usr/local/bin/shirudo" bpm key fingerprint \
-		"$TEST_VM_HOST_BUNDLE/fixtures/own.der" 2>/dev/null)" ||
+		"$TEST_VM_HOST_BUNDLE/fixtures/own.der")" ||
 		die "cannot fingerprint the bundle's own certificate"
 	cp "$TEST_VM_HOST_BUNDLE/fixtures/own.der" "$trusted/$fp.der"
 	cp "$TEST_VM_HOST_BUNDLE/fixtures/own.vouch" "$trusted/$fp.vouch"
@@ -1395,6 +1381,14 @@ build_initrd()
 	mkdir -p "$seed/shirudo-test-images"
 	cp "$TEST_VM_HOST_BUNDLE/verity/"*.{img,verity,roothash,p7s} \
 		"$seed/shirudo-test-images/"
+	# The runtime image names its boot config, and nothing but the
+	# signature binds the config's content to that name.
+	if [[ "$VM_SUITE" == signer-algorithm ]]; then
+		for suffix in img verity roothash p7s; do
+			cp "$TEST_VM_HOST_BUNDLE/verity/config-rsa-signer.$suffix" \
+				"$seed/shirudo-test-images/config-boot-keys.$suffix"
+		done
+	fi
 	cp "$TEST_VM_HOST_BUNDLE/verity/bootstrap.conf" \
 		"$seed/shirudo-test-images/bootstrap.conf"
 	cp "$REPO_ROOT/testing/vm/files/seed-images.sh" \
@@ -1433,6 +1427,7 @@ initrd_cache_key()
 		die "cannot read the kernel release from $KERNEL"
 	{
 		printf '%s\n' "$kver" "$(dracut --version)"
+		[[ "$VM_SUITE" != signer-algorithm ]] || printf '%s\n' "$VM_SUITE"
 		sha256sum "$KERNEL"
 		if [[ -n "$KERNEL_ARTIFACT_DIR" ]]; then
 			sha256sum "$KERNEL_ARTIFACT_DIR/${TEST_VM_ARCH_KIMAGE}.sha256sum"
@@ -1622,7 +1617,7 @@ allocate_run_dir()
 			die "VM_NAME must start with an alphanumeric and contain only A-Z, a-z, 0-9, '.', '_', or '-' (max 63 characters)"
 		RUN_DIR="${VMS_DIR}/${VM_NAME_REQUEST}"
 		[[ ! -e "$RUN_DIR" ]] ||
-			die "VM_NAME '$VM_NAME_REQUEST' already has state at $RUN_DIR"
+			die "VM_NAME '$VM_NAME_REQUEST' already has state at $RUN_DIR; remove it with: make -C testing vm-clean VM_NAME=$VM_NAME_REQUEST"
 		mkdir "$RUN_DIR" || die "could not create VM state directory $RUN_DIR"
 		VM_NAME="$VM_NAME_REQUEST"
 	else
@@ -1693,7 +1688,7 @@ if vm_has_builder; then
 	HOST_DEPENDENCIES+=("tpm2_createprimary:tpm2-tools:tpm2-tools"
 		"swtpm_ioctl:swtpm-tools:swtpm-tools" "openssl:openssl:openssl")
 fi
-check_host_dependencies
+check_host_dependencies "${HOST_DEPENDENCIES[@]}"
 # tpm2-tools load tpm2-tss's swtpm TCTI only when tpm-builder.sh runs. grep
 # reads all of ldconfig's output, which pipefail would otherwise fail on
 # SIGPIPE.
@@ -1704,7 +1699,7 @@ if vm_has_builder &&
 	log "Install it with:"
 	print_dependency_install_command \
 		"$(test_vm_pkg libtss2-tcti-swtpm0t64 tpm2-tss)" >&2
-	[[ "$TEST_VM_HOST_PKG" == dnf ]] ||
+	[[ "$TEST_VM_HOST_PKG" != apt ]] ||
 		log "Before Ubuntu 24.04 and Debian 13 the package is libtss2-tcti-swtpm0."
 	exit 1
 fi
@@ -1891,8 +1886,6 @@ if [[ "$MAP_EXPORT_ENABLED" -eq 1 ]]; then
 	{
 		printf '      export TEST_VM_MAP_EXPORT_ENDPOINT=%q\n' \
 			"$MAP_EXPORT_ENDPOINT"
-		printf '      export TEST_VM_MAP_EXPORT_TENANT_ID=%q\n' \
-			"$MAP_EXPORT_TENANT_ID"
 		printf '      export TEST_VM_MAP_EXPORT_INSECURE=%q\n' \
 			"$MAP_EXPORT_INSECURE"
 		if [[ -n "$OTEL_CA_DIR" ]]; then
@@ -1972,7 +1965,7 @@ KERNEL_COVERAGE_ARGS=""
 [[ ! -d "$TEST_VM_HOST_BUNDLE/coverage" ]] ||
 	KERNEL_COVERAGE_ARGS="systemd.setenv=GCOV_PREFIX=$GCOV_PREFIX_DIR"
 if [[ "$VM_ROLE" == target ]]; then
-	# The bpf keyring is left open for init to enrol the certificate and
+	# The bpf keyring is left open for init to enroll the certificate and
 	# seal it, as a production initrd does.
 	KERNEL_LSM_ARGS="lsm=bpf bpf.keyring_unsealed=1"
 	KERNEL_LSM_ARGS+=" dm_verity.keyring_unsealed=1 initcall_debug ignore_loglevel"

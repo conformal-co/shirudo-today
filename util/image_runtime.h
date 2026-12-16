@@ -19,11 +19,21 @@ int image_boot_keys(struct trusted_set *set);
 int image_boot_keys_close(void);
 int image_boot(void);
 int image_boot_complete(void);
+/*
+ * 0 when the command may run, or 1 when it may not and the reason is
+ * printed under the command's name: an option a target refuses, or what
+ * the runtime authority, the TPM or the config activation failed with.
+ */
 int image_enter(const char *command, int argc, const char **argv);
 void image_leave(void);
 int image_update(const char *prefix);
 int image_stage(const char *prefix);
 int image_stage_cancel(void);
+/*
+ * Print the activation record: 0 for a host without one or with an
+ * activation pending, or the error of a record that disagrees with the
+ * PCR or the mounted config, printed after the report.
+ */
 int image_status(bool json);
 
 /*
@@ -33,6 +43,9 @@ int image_status(bool json);
  * selected or pending config's, zero when unknown.
  */
 int image_config_state(__u8 root[32]);
+
+/* 1 with the root the next boot selects in root, 0 without one, or -errno. */
+int image_config_next_boot(__u8 root[32]);
 
 __u32 shirudo_image_config_pcr(void);
 

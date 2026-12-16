@@ -21,30 +21,33 @@ Usage
 
 .. code-block:: none
 
-   shirudo bpm config register add <source> oci://<registry> [--index-repository <repository>] (--cert <certificate> | --cert=<certificate>)
-   shirudo bpm config register list
+   shirudo bpm config register add <source> oci://<registry> --cert <cert.der>
+                                   [--index-repository <repository>]
+   shirudo bpm config register list [--json]
    shirudo bpm config register (remove | rm) <source>
    shirudo bpm config update --base-package <package> --version <version>
-                             [--base-digest sha256:<manifest>]
-                             [--file <beefile>]
+                             [--base-digest sha256:<hex>]
+                             [--file <file.bee>]
                              [--rodata-input <name>=<path>]... [--keys-dir <dir>]
    shirudo bpm repo update [<source>]
-   shirudo bpm tree sync [--dry-run] [--report <path> | --report=<path>]
+   shirudo bpm tree sync [--dry-run] [--report <path>]
+   shirudo bpm tree create oci://<registry>/<repository> --tree-id <id> [<create-options>]
    shirudo bpm tree append <package> oci://<registry>/<repository> [<append-options>]
-   shirudo bpm tree show oci://<registry>/<repository> (--cert <certificate> | --cert=<certificate>)
-                         [--reference <reference> | --reference=<reference>] [--walk]
-   shirudo bpm key (add | fingerprint) <certificate | package | oci-reference>
+   shirudo bpm tree show oci://<registry>/<repository> --cert <cert.der>
+                         [--reference <ref>] [--walk]
+   shirudo bpm key (add | fingerprint) <cert.der|package>
    shirudo bpm key list [--json]
    shirudo bpm pull oci://<registry>/<repository>:<tag>
    shirudo bpm info <package>
    shirudo bpm info upatches <package> [--all]
    shirudo bpm info data <package> <member> [--json]
-   shirudo bpm push <package> oci://<registry>/<repository>
-                    [--keys-dir <dir> | --index-cert <certificate> --index-key <signing-key>]
+   shirudo bpm push <file.bee> oci://<registry>/<repository>
+                    [--keys-dir <dir> | --index-cert <cert.der> --index-key <signing_key.pem>]
                     [--new-index]
-   shirudo bpm build [<context>] --version <version> [--file <beefile>]
-                     [--keys-dir <dir>] [--vmlinux <vmlinux-h>]
+   shirudo bpm build [<context>] --version <version> [--file <file.bee>]
+                     [--keys-dir <dir>] [--vmlinux <vmlinux.h>]
                      [--rodata-input <name>=<path>]...
+                     [--sysroot <dir>] [--uprobe-file <path>=<file>]...
    shirudo bpm install <source>/<name>[@<version>]
    shirudo bpm install oci://<registry>/<repository>:<tag>
    shirudo bpm upgrade
@@ -83,7 +86,7 @@ Usage
      - target
      - yes
      - yes
-   * - ``tree append``, ``tree show``
+   * - ``tree create``, ``tree append``, ``tree show``
      - operator host, helper
      - no
      - no
@@ -115,14 +118,12 @@ Usage
 On an enforcing target the lock is an exclusive flock on the state directory
 whose device and inode init recorded at boot. Before enforcement BPM uses
 ``/var/lib/shirudo/locks/bpm.lock``. A locked subcommand waits for it. The helper subcommands execute ``shirudo-build`` (see
-:doc:`shirudo`). ``shirudo bpm --help`` and ``--list-cmds`` show ``build``
-and ``push`` only where the helper resolves. Elsewhere they are unknown
-subcommands. ``config update``, ``tree append`` and ``tree show`` always
-execute the helper and fail with 127 without it.
+:doc:`shirudo`). The help and ``--list-cmds`` of ``bpm``, ``bpm config``
+and ``bpm tree`` show them only where the helper resolves. Every host
+takes their names, and without the helper they fail with 127.
 
-Subcommand names after ``bpm`` and ``bpm key`` may be abbreviated (see
-:doc:`shirudo`). The words after ``config``, ``repo`` and ``tree`` may
-not.
+Subcommand names may be abbreviated at every level, from ``bpm`` to
+``bpm config register`` (see :doc:`shirudo`).
 
 config register
 ---------------
@@ -134,14 +135,30 @@ image, the image's ``etc/shirudo/bpm/registries.d/`` is used instead, and
 
 .. code-block:: none
 
-   image mode: change repository definitions and keys in a signed config image, then run `shirudo image update`
+   bpm config register add: in image mode the sources come from the signed config image; change them there, then run `shirudo image update`
 
 - ``add`` checks that the endpoint is ``oci://<host>[:<port>]`` without a
-  path, checks ``--index-repository`` and that ``--cert`` is a
-  certificate, and refuses any other option. It copies the certificate to
-  ``/etc/shirudo/bpm/keys/<source>.der`` and writes the source file.
-- ``list`` prints the registered source names, one per line.
-- ``remove`` and ``rm`` delete the source file and its certificate.
+  path, checks ``--index-repository`` and that it can read the file
+  ``--cert`` names, and refuses any other option. ``--cert`` takes a DER
+  certificate, as ``shirudo genkey`` writes it. ``add`` refuses a file
+  in any other encoding, a PEM certificate included, with
+  ``keys: <file> is not a DER certificate``, and a certificate whose key is
+  not ML-DSA-87, under which no index verifies, with
+  ``keys: <certificate> is <algorithm>; shirudo accepts only ML-DSA-87``.
+  Either way it exits with status 1 and writes nothing. It copies an
+  accepted certificate to ``/etc/shirudo/bpm/keys/<source>.der`` and
+  writes the source file.
+- ``list`` prints the registered sources, sorted by name, under the
+  heading ``Registered sources (<n>):`` as a table with the columns
+  ``NAME``, ``REGISTRY`` and ``INDEX``, or ``none``. A source whose file
+  does not read shows ``?`` in the two columns. With ``--json`` it
+  prints one object with ``schema`` and ``sources``, a list of objects
+  with ``name``, ``registry``, ``index_repository`` and
+  ``certificate``, the last three ``null`` for a source whose file does
+  not read.
+- ``remove`` and ``rm`` delete the source file and its certificate. A
+  source that is not registered is refused with ``bpm config register
+  remove: <source> is not a registered source`` and exit status 1.
 
 The key file verifies the signed index of the repository
 (:doc:`/reference/formats/bpm-formats`).
@@ -181,12 +198,40 @@ tree sync
 ``tree sync`` applies the signed upatch tree that
 ``etc/shirudo/bpm/upatch-tree.conf`` of the config image, or
 ``/etc/shirudo/bpm/upatch-tree.conf`` without one, names (``endpoint``
-and ``reference``). Without that file it exits with 0 at once, without
-reading its options.
+and ``reference``), or the one a tree service names when the file's
+``endpoint`` is ``shirudo://``. Without that file it exits with 0 at
+once, without reading its options.
 
-#. It fetches the publication and checks its tree ID, generation, parent
-   and sequence numbers against the state in
-   ``/var/lib/shirudo/bpm/upatch-tree/state.json``.
+#. It finishes a leave that an earlier sync recorded in
+   ``/var/lib/shirudo/bpm/tree-leaving.json`` and did not finish, also
+   without a ``upatch-tree.conf``. When the file's ``tree_id`` names
+   another tree than the state does, it leaves the tree of the state:
+   it unloads what that tree loaded, measures the leave, drops the
+   tree's state and records the tree named as the one it follows, with
+   nothing applied, as "Leaving a tree" in
+   :doc:`/reference/formats/upatch-tree` has it. It leaves nothing when
+   it cannot join the tree named.
+
+   With a tree service, it first sends the name of the target's
+   attestation key and the token of its tenant, which
+   ``tenant.token_file`` of ``shirudo.conf`` names
+   (:doc:`/reference/configuration`), to the service and reads the tree
+   ID, the repository
+   and the reference from the answer
+   (:doc:`/reference/formats/tree-service`). They take the place of the
+   file's from there on, with one difference: the target leaves its
+   tree for the one the service names only when that tree's publication
+   lists the target's tree in ``accepts``. A service that answers
+   ``unassigned`` ends the sync with exit status 0, a message and a
+   report whose ``assigned`` is false, and nothing is unloaded. A
+   service that cannot be reached fails the sync, and the target keeps
+   what it has loaded.
+#. It fetches the publication, refuses one of another tree than the
+   file's ``tree_id`` names, when it names one, and checks the
+   publication's tree ID, generation, parent and sequence numbers
+   against the state in ``/var/lib/shirudo/bpm/upatch-tree/state.json``.
+   A node that has applied nothing of the tree is refused a publication
+   from before it left that tree.
 #. It drops from ``upatch-tree/outcomes`` what a sync that stopped left
    past the recorded ``last_seq`` and refuses a record that does not
    cover it.
@@ -206,7 +251,8 @@ reading its options.
    loads (``add``) or unloads (``delete``) it, extends the register with
    a tree event and records the new projection root. Every new
    operation, matched or not, gets its line in ``outcomes``.
-#. It prints a JSON report to standard output, or to ``--report``.
+#. It prints a JSON report to standard output, or to ``--report``,
+   also when it fails.
 
 A failure names its phase as :doc:`/reference/failure-categories`
 lists them, and the sync applies nothing past it. The walk, its limits
@@ -218,9 +264,56 @@ With ``--dry-run``, it reports which operations would apply and applies
 none: it fetches and checks every segment of a walk, but neither
 records a segment nor writes a line for a new operation, and reports
 the recorded ``last_seq``. It still drops the leftovers in ``outcomes``
-and completes an operation left in progress. An ``add`` whose kprobe target
+and completes an operation left in progress. A leave it would make or
+finish it reports in a message and under ``leaving`` of the report, and
+makes none of it: that report counts no operation, as the dry run does
+not go on to the tree the target would join.
+An ``add`` whose kprobe target
 module is not loaded is skipped and recorded as ``skipped: module not
 loaded``.
+
+tree create
+-----------
+
+``tree create`` publishes the first generation of a signed tree at
+``<repository>:<reference>`` without operations and prints
+``oci://<registry>/<repository>:<reference> <digest>``. A target that
+follows the tree records it and loads nothing. ``tree append`` extends
+it, and the first operation takes sequence number 1. Its options take
+the value as the next argument or after ``=``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 50
+
+   * - Option
+     - Default
+     - Description
+   * - ``--keys-dir``
+     - ``$SHIRUDO_KEYS_DIR``, else ``/var/lib/shirudo/keys``
+     - Keys directory.
+   * - ``--key``, ``--cert``
+     - from the keys directory
+     - Signing key and certificate.
+   * - ``--tree-id``
+     - none
+     - Required. The tree's ID, a package name.
+   * - ``--reference``
+     - ``stable``
+     - Tag of the tree publication.
+   * - ``--accept-from``
+     - none
+     - The ID of a tree whose nodes may leave it for this one, as for
+       ``tree append``. Repeatable, up to 16 trees.
+
+A reference that holds a publication is refused with ``bpm tree create:
+<repository>:<reference> already holds tree <id>``. One whose
+publication the signing certificate does not verify, or whose manifest
+the registry serves without one of its layers, is refused with ``bpm
+tree create: cannot read the publication at <repository>:<reference>``.
+Neither writes to the registry. A tree is created once: ``tree append``
+makes every later generation, and nothing publishes a second first
+generation at a reference.
 
 tree append
 -----------
@@ -255,23 +348,51 @@ package as the next operations of the signed tree at
      - Tree ID. Required to extend an existing tree, and it must be that
        tree's: the registry chooses what the reference holds, so only the
        operator can say which tree the new generation belongs to.
+   * - ``--parent-digest``
+     - none
+     - ``sha256:`` and 64 lowercase hex digits, the manifest digest of
+       the publication to extend, as the last append printed it. The
+       append is refused with ``bpm tree append: <repository>:<reference>
+       holds publication <digest>, not <digest>; refusing to extend
+       another generation`` when the reference holds another one, and
+       with ``holds no publication, not <digest>`` when it holds none. A
+       registry can serve an older generation that the key signed, and
+       an append without the option extends whichever it is served.
    * - ``--reference``
      - ``stable``
      - Tag of the tree publication.
    * - ``--op``
      - ``add``
      - ``add`` or ``delete``.
+   * - ``--entry``
+     - every entry
+     - The ``id`` of one ``[upatches.tree]`` entry of the package. The
+       append publishes that entry's operation alone, and refuses a
+       package without it with ``bpm tree append: <package> has no
+       [upatches.tree] entry <id>``.
    * - ``--segment-ops``
      - ``64``
      - Operations after which a segment is sealed, 1 to 512. Any other
-       value is refused with ``bpm tree append: --segment-ops must be 1
-       to 512``. It may differ from one append to the next.
+       value is refused with ``bpm tree append: --segment-ops takes a
+       number from 1 to 512``. It may differ from one append to the next.
    * - ``--package-digest``
      - none
      - ``sha256:`` and 64 lowercase hex digits, the manifest digest of an
        ``oci://`` package, as ``bpm push`` prints it and the repository
        index lists it. Required with an ``oci://`` package and refused
        with a package file.
+   * - ``--accept-from``
+     - none
+     - The ID of a tree whose nodes may leave it for this one, added to
+       the ``accepts`` list of the publication. Repeatable, up to 16
+       trees in the list. A new generation keeps the list of the one
+       before it, so name a tree once. The tree's own ID is refused with
+       ``bpm tree append: tree <id> cannot accept nodes from itself``,
+       and a value that is no tree ID is a usage error.
+   * - ``--accept-none``
+     - off
+     - Drop the list the last generation carried, before
+       ``--accept-from`` adds to it.
 
 ``<package>`` is a ``.bee`` file, or ``oci://<registry>/<repository>:<tag>``
 with ``--package-digest``. The append downloads that package to a file
@@ -285,7 +406,11 @@ The existing publication must pass the checks ``tree sync`` makes before
 it applies anything: the sequence numbers, the ``base`` keys and every
 operation's digest. Otherwise the append is refused with ``bpm tree
 append: the publication at <repository>:<reference> does not verify``
-and nothing is published.
+and nothing is published. A tree is new only where the reference holds
+no manifest. A registry that serves the manifest and not one of its
+layers is refused with ``bpm tree append: cannot read the publication at
+<repository>:<reference>``, as a first generation published there would
+replace the tree under its own tag.
 
 A tree is a chain of segments, each one publication document of at most
 512 operations; :doc:`/reference/formats/upatch-tree` has the ``base``
@@ -325,6 +450,43 @@ zeros for the first segment, folded over the sealed operations.
 The tag is written after every check has passed and just before
 ``<reference>`` moves, so a refused append leaves no tag.
 
+A seal also writes the tree's snapshot at the sealed ``head.seq``, the
+operations still in effect there, and names it in the new segment's
+``base.snapshot``; :doc:`/reference/formats/upatch-tree` has the
+document and the rule. The append reads the snapshot the sealed segment
+names, one manifest and one blob by digest, adds the sealed operations
+and uploads the result under the tag ``snapshot-<hex>``, the 64 hex
+digits of the snapshot manifest's digest, before ``<reference>``
+moves. A snapshot that cannot be fetched, or that is not the one
+named, stops the append with ``bpm tree append: the
+snapshot <digest> of tree <id> at seq <n> cannot be read or is not the
+one its segment names``. A tree whose current segment starts past
+``seq`` 0 and names no snapshot gets none from a seal.
+
+A tree holds at most 4,096 operations in effect. An append that would
+leave more is refused with ``bpm tree append: tree <id> would have <n>
+operations in effect, past the limit of 4096; delete upatches it no
+longer needs from every node they reach first``, and nothing is
+published. A ``delete`` whose selector is empty takes every ``add`` of
+its upatch, and the earlier deletes of it, out of the count. The count
+is that of the snapshot the current segment names and the segment's own
+operations, so an append that seals nothing reads that snapshot too.
+
+The snapshot is one JSON document of at most 8 MiB, about 2 KiB for
+each of 4,096 operations, and operations with long selectors fill it
+sooner: one whose selector names 64 labels of 16 values of 255 bytes
+takes 275 KiB. An append that would leave the tree with a longer
+snapshot is refused with ``bpm tree append: tree <id> would have a
+snapshot longer than 8388608 bytes; delete upatches it no longer needs
+from every node they reach first``, and nothing is published.
+
+A tree that another writer left past either limit cannot seal its
+segment. The append that would seal it stops with ``bpm tree append:
+tree <id> has more than 4096 operations in effect at seq <n>, so the
+segment after it cannot name a snapshot`` or ``bpm tree append: the
+snapshot of tree <id> at seq <n> is longer than 8388608 bytes, so the
+segment after it cannot name one``.
+
 ``tree append`` works out every operation of the package, checks each
 as a target will and signs the publication before it uploads anything:
 when it refuses, the registry is as it was. An entry no target could
@@ -351,21 +513,27 @@ shared classes, and nothing is published. A Java upatch selects no class.
 - The classes of the earlier upatches are read from their artifacts in
   the registry, so the append fails when one of them cannot be fetched.
   Two upatches of the package being appended are compared as well.
-- The earlier upatches are those of every segment back to ``seq`` 1. For
-  an ``add`` whose XDP programs select a class, the append fetches each
-  sealed segment by its digest, as a target that joins the tree does, and
-  checks that it verifies against ``--previous-cert``, that it is the
-  segment its successor names, ends where the successor starts and has a
-  lower generation, and it passes the checks of the current publication
-  above. A segment that fails is refused with ``bpm tree append: the
-  sealed segment <digest>, which ends at seq <n>, does not verify``.
-  A ``delete`` in any later segment withdraws an ``add`` as one in its
-  own segment does. The walk covers at most 1,048,576 operations, the
-  limit of a joining target; past it the append is refused with ``bpm
-  tree append: a joining node walks back <n> operations, past the limit
-  of 1048576, so the XDP device classes of the sealed segments cannot be
-  checked``. An ``add`` without XDP classes and a ``delete`` fetch no
-  sealed segment.
+- The earlier upatches are those of every segment back to ``seq`` 1.
+  For an ``add`` whose XDP programs select a class, the append reads
+  those of the sealed segments from the snapshot the current segment
+  names (:doc:`/reference/formats/upatch-tree`), which holds every
+  operation in effect at the segment's base, and fetches no sealed
+  segment. A ``delete`` in the current segment withdraws an ``add`` of
+  the snapshot as it does one of its own segment.
+- A tree whose segments name no snapshot is walked instead: the append
+  fetches each sealed segment by its digest, as a target that joins
+  such a tree does, and checks that it verifies against
+  ``--previous-cert``, that it is the segment its successor names, ends
+  where the successor starts and has a lower generation, and it passes
+  the checks of the current publication above. A segment that fails is
+  refused with ``bpm tree append: the sealed segment <digest>, which
+  ends at seq <n>, does not verify``. The walk covers at most 1,048,576
+  operations, the limit of a joining target; past it the append is
+  refused with ``bpm tree append: a joining node walks back <n>
+  operations, past the limit of 1048576, so the XDP device classes of
+  the sealed segments cannot be checked``.
+- An ``add`` without XDP classes and a ``delete`` fetch no sealed
+  segment.
 
 An ``add`` carries the entry's ``fixes``, a ``delete`` none, and every
 earlier operation keeps its own. The append is refused, and nothing is
@@ -432,19 +600,25 @@ key
 
 - ``key fingerprint`` prints the SHA-256 fingerprint of a certificate's
   public key (SPKI). The argument is a DER certificate, a ``.bee`` package
-  (its ``cert.der``) or an ``oci://`` package reference. The certificate
+  (its ``cert.der``) or an ``oci://`` package reference. ``fingerprint``
+  also reads a PEM certificate, which ``add`` refuses. The certificate
   is read once, so ``key add`` installs the bytes it fingerprints.
 - ``key add`` prints the same fingerprint and installs the certificate in
   ``/var/lib/shirudo/keys/<fingerprint>.der``. When
   ``/var/lib/shirudo/keys/cert.der`` does not exist, it links ``cert.der``
   to the new file, which makes it the host's primary BPF signing
   certificate. When ``cert.der`` exists with another public key, ``add``
-  refuses with ``EPERM``. On a target with a config image ``add`` is
-  refused.
+  refuses with ``EPERM``. It refuses a file that is not a DER
+  certificate, a PEM certificate included, and a certificate whose key
+  is not ML-DSA-87: a trusted set reads DER alone and takes no other
+  key. Each refusal has the message of ``config register add`` and
+  comes before ``add`` writes anything. On a target with a config image
+  ``add`` is refused.
 - ``key list`` prints the fingerprints of the certificates in
-  ``/var/lib/shirudo/keys`` under the heading ``Package certificates:``,
-  or ``none``. With ``--json`` it prints one object with ``schema`` and
-  ``fingerprints``.
+  ``/var/lib/shirudo/keys``, sorted, under the heading ``Package
+  certificates (<n>):``, or ``none``. With ``--json`` it prints one
+  object with ``schema`` and ``certificates``, a list of objects with
+  ``fingerprint``.
 
 ``key add`` with an ``oci://`` reference installs the certificate the
 registry serves. Run ``key fingerprint`` on the same reference first and
@@ -454,19 +628,25 @@ pull and info
 -------------
 
 ``pull`` downloads the package layer of an ``oci://`` reference into a
-new file in the current directory and checks its digest against the
-manifest. The registry chooses the layer title without a signature, so
-the file takes that title only when it is a package name ending in
-``.bee``, and is named ``<name>-<tag>.bee`` otherwise. ``pull`` never
+temporary file in the current directory. The final name appears after
+the size and digest checks pass, and ``pull`` prints it. A stopped
+transfer can leave a ``.shirudo-pull-*`` file, which can be removed. The
+registry chooses the layer title without a signature, so the file takes
+that title only when it is a package name ending in ``.bee``, and is
+named ``<name>-<tag>.bee`` otherwise. ``pull`` never
 replaces a file: when one of that name exists, it fails with ``bpm
 pull: File exists``, so remove or rename the old one first.
 
 ``info`` prints the ``README.md`` of a package. ``info upatches`` lists
 its ``upatches/*.upatch`` members, with ``--all`` also the
 ``.unload.upatch`` directives. ``info data`` decodes the initial
-``.rodata`` of one member through its BTF types, with ``--json`` as JSON.
-None of them checks the package signature, so each shows a control
-character, and a byte that starts no UTF-8 character, as ``?``: in the
+``.rodata`` of one member through its BTF types, one member to a line,
+with ``--json`` as JSON. A ``char`` array with a NUL in it is a string:
+in the text in double quotes, with ``\"``, ``\\`` and ``\x`` escapes,
+and in JSON a string where it is UTF-8 up to the NUL, else an array of
+numbers like any other array. None of them checks the package
+signature, so each shows a control character, and a byte that starts no
+UTF-8 character, as ``?``: in the
 ``README.md`` all but tab, line feed and a carriage return before a line
 feed, in a member or upatch name all of them. ``info data`` refuses a
 ``.rodata`` whose BTF names a variable or a type with anything but
@@ -514,6 +694,11 @@ build
 - ``--rodata-input <name>=<path>`` replaces a ``.rodata`` input file of
   the Beefile. ``<name>`` is the file's base name up to the first dot
   (``watch`` for ``watch.list``). It is repeatable, once per name.
+- ``--sysroot <dir>`` and ``--uprobe-file <path>=<file>`` choose the
+  file the builder reads for the binary of each uprobe section, as
+  :doc:`build` describes under "Reading the binary of a uprobe". The
+  build refuses a ``--uprobe-file`` that no upatch of the package
+  reads, and writes no package then.
 - ``--version`` is a SemVer 2.0.0 version, such as ``1.2.0`` or
   ``1.2.0-rc.1``.
 - Every upatch is compiled in the Beefile's directory and signed.
@@ -529,15 +714,25 @@ install, upgrade, uninstall and list
 ``install``, ``upgrade`` and ``uninstall`` run only where enforcement is
 active. On a host that ran no ``shirudo init``, or whose ``init``
 failed, each prints ``bpm <action>: enforcement is not active; run
-shirudo init first`` and exits with status 1, before it reads or changes
-anything.
+`shirudo init` first`` and exits with status 1, before it reads or
+changes anything.
 
 ``install <source>/<name>[@<version>]`` takes the package from the index
 cached by ``repo update``: the given version, else the greatest. ``install
 oci://<registry>/<repository>:<tag>`` takes the package directly, with the
 tag as its version and the source ``direct``. The manifest is then fetched
 by tag and not checked against a digest. ``install`` does nothing when a
-package of that name is installed, whatever its version.
+package of that name is installed, whatever its version, and says so.
+
+Each change ends with one line to standard error and the journal:
+``bpm install: <name> <version> installed from <source>``, ``bpm
+upgrade: <name> upgraded from <old> to <new>`` for each package
+upgraded, and ``bpm uninstall: <name> <version> removed``. ``key add``
+logs ``bpm key add: package certificate <fingerprint> trusted, from
+<certificate>``, ``config register add`` logs ``bpm config register add:
+source <source> registered, <endpoint> <index repository>, certificate
+<path>`` and ``remove`` ``bpm config register remove: source <source>
+removed``.
 
 For each package ``install`` and ``upgrade``:
 
@@ -547,8 +742,8 @@ For each package ``install`` and ``upgrade``:
    ``/var/lib/shirudo/bpm/packages/<name>/<version>``.
 #. Require the package's ``cert.der`` to hold the same public key as
    ``/var/lib/shirudo/keys/cert.der``.
-#. Load each ``upatches/*.upatch`` in name order, as ``upatch load
-   --no-precheck`` does, each load measured.
+#. Load each ``upatches/*.upatch`` in name order, as ``upatch load``
+   does without its pre-flight, each load measured.
 #. Record the package in ``/var/lib/shirudo/bpm/state.json``.
 
 Both open the package's directory and ``/var/lib/shirudo/bpm/staging``
@@ -559,13 +754,25 @@ is computed from the descriptor the download was written through, and
 the extraction reads that same descriptor. A mount below the state root
 stops the install with ``Invalid cross-device link``, a bind on the same
 file system and one file bound over another included. A symbolic link or
-an entry without the seal label stops it too. The version a failed
-install extracted is removed again.
+an entry without the seal label stops it too.
+
+``install``, ``upgrade`` and ``uninstall`` finish a pending package
+change under the BPM lock before starting another. A stop during
+download or extraction discards the incomplete version on retry.
+Before changing the loaded set, BPM records which version it is about
+to unload or load. The next command resumes that phase with the files
+already on disk. If applying an install or upgrade fails, BPM records the
+rollback first and finishes it on retry if interrupted.
+A pending package change also pauses ``bpm tree sync`` until a package
+command completes recovery. Tree previews can still run.
 
 ``upgrade`` takes no argument. For every package not installed ``direct``
 it installs the greatest version in the cached index when that version is
 greater than the installed one: it unloads the old version with its
 directives, loads the new one and restores the old one when that fails.
+It writes each completed upgrade to ``state.json`` before starting the
+next package. Interrupting a later download preserves the recorded
+versions of those already upgraded.
 ``upgrade`` fetches no index itself. ``shirudo-bpm-repo-update.timer`` runs
 ``repo update`` and then ``upgrade`` at boot and 60 seconds after each
 run, so a new version in a registered index reaches every target that
@@ -581,10 +788,14 @@ older versions left by upgrades. Uninstall refuses to cross mounts below
 the state root, as install and upgrade do.
 
 ``list`` prints the installed packages under the heading ``Installed
-packages:`` as a table with the columns ``NAME``, ``VERSION`` and
-``SOURCE``, or ``none``. With ``--json`` it prints one object with
-``schema`` and ``packages``, a list of ``name``, ``version`` and
-``source``.
+packages (<n>):`` as a table with the columns ``NAME``, ``VERSION`` and
+``SOURCE``, or ``none``. When a package change is pending, it prints
+``Pending package`` after the table. With ``--json`` it prints one object with
+``schema``, ``packages``, a list of ``name``, ``version`` and
+``source``, and ``pending``, which is ``null`` unless an operation is
+pending and then holds ``name``, ``version`` and ``operation``. The
+operation reads ``install`` for an install or an upgrade and
+``uninstall`` for a removal.
 
 Exit status
 -----------
@@ -600,7 +811,9 @@ Exit status
    * - 1
      - Failure, printed as ``bpm <action>: <error>``. Also ``config
        register add`` or ``remove`` and ``key add`` on a target with a
-       config image.
+       config image, ``config register add`` for a certificate it
+       refuses, and ``config register remove`` for a source that is not
+       registered.
    * - 2
      - A usage error, printed as ``bpm <subcommand>: <what is wrong>``:
        an unknown subcommand, action or option, an option given twice, a
@@ -647,7 +860,7 @@ List the packages of a target without any:
 .. code-block:: console
 
    target# shirudo bpm list
-   Installed packages:
+   Installed packages (0):
      none
 
 Preview a tree sync:

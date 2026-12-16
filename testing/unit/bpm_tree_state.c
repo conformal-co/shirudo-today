@@ -5,7 +5,14 @@
 
 static char tree_dir[4200], state_path[4300], outcomes_path[4300];
 static char events_path[4300], pending_path[4300];
+static char top_dir[4096], leaving_path[4300], left_path[4300];
 
+#undef BPM_VAR_DIR
+#define BPM_VAR_DIR top_dir
+#undef BPM_TREE_LEAVING_PATH
+#define BPM_TREE_LEAVING_PATH leaving_path
+#undef BPM_TREE_LEFT_PATH
+#define BPM_TREE_LEFT_PATH left_path
 #undef BPM_TREE_VAR_DIR
 #define BPM_TREE_VAR_DIR tree_dir
 #undef BPM_TREE_STATE_PATH
@@ -188,6 +195,318 @@ static void pending_is_an_operation_in_flight(void)
 			  "\"operation_digest\":\"sha256:00\"}", &p), -EINVAL);
 }
 
+#define LEAVING_ROOT \
+	"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+#define LEAVING_JOIN(schema, from, generation, seq, root, to, join) \
+	"{\"schema\":" schema ",\"tree_id\":\"" from "\",\"generation\":" \
+	generation ",\"last_seq\":" seq ",\"projection_root\":\"" root \
+	"\",\"to\":\"" to "\"," join "}"
+#define JOIN_AT(generation, manifest, head, seq, root, snapshot) \
+	"\"join_generation\":" generation ",\"join_manifest_digest\":\"" \
+	manifest "\",\"join_head_seq\":" head ",\"join_seq\":" seq \
+	",\"join_history_root\":\"" root "\",\"join_snapshot_digest\":\"" \
+	snapshot "\""
+/* A join that starts at the tree's first segment, through no snapshot. */
+#define JOIN(generation, manifest, head) \
+	JOIN_AT(generation, manifest, head, "0", "", "")
+#define LEAVING_MANIFEST "sha256:" LEAVING_ROOT
+#define LEAVING(schema, from, generation, seq, root, to) \
+	LEAVING_JOIN(schema, from, generation, seq, root, to, \
+		     JOIN("7", LEAVING_MANIFEST, "3"))
+
+static int leaving(const char *doc, struct tree_leaving *out)
+{
+	return tree_leaving_parse(doc, strlen(doc), out);
+}
+
+/* The tree left, where it was left, and the tree it is left for. */
+static void leaving_is_a_leave_in_progress(void)
+{
+	struct tree_leaving l;
+
+	ASSERT_EQ(leaving(LEAVING("1", "fleet-base", "5", "12", LEAVING_ROOT,
+				  "fleet-canary"), &l), 0);
+	EXPECT_STREQ(l.tree_id, "fleet-base");
+	EXPECT_EQ(l.generation, 5);
+	EXPECT_EQ(l.last_seq, 12);
+	EXPECT_STREQ(l.projection_root, LEAVING_ROOT);
+	EXPECT_STREQ(l.to, "fleet-canary");
+	EXPECT_EQ(l.join_generation, 7);
+	EXPECT_STREQ(l.join_manifest_digest, LEAVING_MANIFEST);
+	EXPECT_EQ(l.join_head_seq, 3);
+	EXPECT_EQ(l.join_seq, 0);
+	EXPECT_STREQ(l.join_history_root, "");
+	EXPECT_STREQ(l.join_snapshot_digest, "");
+	/* A tree left before it applied anything is left at 0. */
+	EXPECT_EQ(leaving(LEAVING("1", "a", "0", "0", LEAVING_ROOT, "b"), &l),
+		  0);
+	EXPECT_EQ(leaving(LEAVING("2", "a", "5", "12", LEAVING_ROOT, "b"), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING("1", "a", "5", "12", LEAVING_ROOT, "a"), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING("1", "../a", "5", "12", LEAVING_ROOT, "b"),
+			  &l), -EINVAL);
+	EXPECT_EQ(leaving(LEAVING("1", "a", "5", "12", LEAVING_ROOT, ""), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING("1", "a", "-1", "12", LEAVING_ROOT, "b"),
+			  &l), -EINVAL);
+	EXPECT_EQ(leaving(LEAVING("1", "a", "5", "-1", LEAVING_ROOT, "b"), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING("1", "a", "5", "12", "0011", "b"), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving("{\"schema\":1,\"tree_id\":\"a\",\"generation\":5,"
+			  "\"last_seq\":12,\"projection_root\":\""
+			  LEAVING_ROOT "\"}", &l), -EINVAL);
+	/* The tree joined, at a first segment that may hold no operation. */
+	EXPECT_EQ(leaving(LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b",
+				       JOIN("1", LEAVING_MANIFEST, "0")), &l),
+		  0);
+	EXPECT_EQ(leaving(LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b",
+				       JOIN("-1", LEAVING_MANIFEST, "3")), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b",
+				       JOIN("7", LEAVING_MANIFEST, "-1")), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b",
+				       JOIN("7", LEAVING_ROOT, "3")), &l),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b",
+				       "\"join_generation\":7"), &l), -EINVAL);
+	EXPECT_NE(leaving("", &l), 0);
+}
+
+static void use_tree(void);
+static void drop_tree(void);
+
+static void leaving_is_emitted_with_its_trees_and_its_cursor(void)
+{
+	struct tree_leaving l = { .generation = 5, .last_seq = 12 };
+	char buf[128];
+	struct json_emit e = { .buf = buf, .cap = sizeof(buf) };
+
+	strscpy_literal(l.tree_id, "fleet-base");
+	strscpy_literal(l.to, "fleet-canary");
+	json_obj_open(&e);
+	tree_leaving_emit(&e, &l);
+	json_obj_close(&e);
+	ASSERT_EQ(e.err, 0);
+	EXPECT_STREQ(buf, "{\"leaving\":{\"tree_id\":\"fleet-base\","
+			  "\"last_seq\":12,\"to\":\"fleet-canary\"}}");
+}
+
+static void leaving_reads_back_as_written(void)
+{
+	struct tree_leaving l = { .generation = 5, .last_seq = 12,
+				  .join_generation = 7, .join_head_seq = 3 };
+	struct tree_leaving back;
+
+	use_tree();
+	EXPECT_EQ(tree_leaving_read(&back), -ENOENT);
+	strscpy_literal(l.tree_id, "fleet-base");
+	strscpy_literal(l.projection_root, LEAVING_ROOT);
+	strscpy_literal(l.to, "fleet-canary");
+	strscpy_literal(l.join_manifest_digest, LEAVING_MANIFEST);
+	ASSERT_EQ(tree_leaving_write(&l), 0);
+	ASSERT_EQ(tree_leaving_read(&back), 0);
+	EXPECT_STREQ(back.tree_id, "fleet-base");
+	EXPECT_EQ(back.generation, 5);
+	EXPECT_EQ(back.last_seq, 12);
+	EXPECT_STREQ(back.projection_root, LEAVING_ROOT);
+	EXPECT_STREQ(back.to, "fleet-canary");
+	EXPECT_EQ(back.join_generation, 7);
+	EXPECT_STREQ(back.join_manifest_digest, LEAVING_MANIFEST);
+	EXPECT_EQ(back.join_head_seq, 3);
+	EXPECT_EQ(back.join_seq, 0);
+	EXPECT_STREQ(back.join_history_root, "");
+	EXPECT_STREQ(back.join_snapshot_digest, "");
+	drop_tree();
+}
+
+#define LEAVING_AT(head, seq, root, snapshot) \
+	LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b", \
+		     JOIN_AT("7", LEAVING_MANIFEST, head, seq, root, snapshot))
+
+/*
+ * A leave for a tree the node joins through a snapshot names the
+ * snapshot, whole and within the segment that names it, and one that
+ * joins by a walk names none.
+ */
+static void leaving_names_the_snapshot_of_its_join(void)
+{
+	struct tree_leaving l, back;
+
+	ASSERT_EQ(leaving(LEAVING_AT("9", "4", LEAVING_ROOT, LEAVING_MANIFEST),
+			  &l), 0);
+	EXPECT_EQ(l.join_head_seq, 9);
+	EXPECT_EQ(l.join_seq, 4);
+	EXPECT_STREQ(l.join_history_root, LEAVING_ROOT);
+	EXPECT_STREQ(l.join_snapshot_digest, LEAVING_MANIFEST);
+	/* A segment that holds no operation of its own yet. */
+	EXPECT_EQ(leaving(LEAVING_AT("4", "4", LEAVING_ROOT, LEAVING_MANIFEST),
+			  &back), 0);
+	EXPECT_EQ(leaving(LEAVING_AT("3", "4", LEAVING_ROOT, LEAVING_MANIFEST),
+			  &back), -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_AT("9", "-4", LEAVING_ROOT, LEAVING_MANIFEST),
+			  &back), -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_AT("9", "4", "0011", LEAVING_MANIFEST),
+			  &back), -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_AT("9", "4", LEAVING_ROOT, LEAVING_ROOT),
+			  &back), -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_AT("9", "4", LEAVING_ROOT, ""), &back),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_AT("9", "4", "", LEAVING_MANIFEST), &back),
+		  -EINVAL);
+	/* Without a snapshot, nothing of one. */
+	EXPECT_EQ(leaving(LEAVING_AT("9", "0", LEAVING_ROOT, ""), &back),
+		  -EINVAL);
+	EXPECT_EQ(leaving(LEAVING_AT("9", "0", "", LEAVING_MANIFEST), &back),
+		  -EINVAL);
+	/* The record of a leave always says which of the two it is. */
+	EXPECT_EQ(leaving(LEAVING_JOIN("1", "a", "5", "12", LEAVING_ROOT, "b",
+				       "\"join_generation\":7,"
+				       "\"join_manifest_digest\":\""
+				       LEAVING_MANIFEST "\","
+				       "\"join_head_seq\":9"), &back),
+		  -EINVAL);
+
+	use_tree();
+	ASSERT_EQ(tree_leaving_write(&l), 0);
+	ASSERT_EQ(tree_leaving_read(&back), 0);
+	EXPECT_EQ(back.join_head_seq, 9);
+	EXPECT_EQ(back.join_seq, 4);
+	EXPECT_STREQ(back.join_history_root, LEAVING_ROOT);
+	EXPECT_STREQ(back.join_snapshot_digest, LEAVING_MANIFEST);
+	drop_tree();
+}
+
+static void publication_of(struct tree_publication *pub, const char *tree_id,
+			   __s64 generation, __s64 head_seq)
+{
+	*pub = (struct tree_publication){ .generation = generation,
+					  .head_seq = head_seq };
+	ASSERT_TRUE(strscpy(pub->tree_id, tree_id, sizeof(pub->tree_id)) >= 0);
+}
+
+/*
+ * A node that joins a tree again has no state to hold an older
+ * publication against: the mark of its leave refuses one.
+ */
+static void left_tree_refuses_an_older_rejoin(void)
+{
+	static struct tree_left left, back;
+	static struct tree_publication pub;
+	struct tree_leaving l = { .generation = 5, .last_seq = 12 };
+
+	use_tree();
+	ASSERT_EQ(tree_left_read(&left), 0);
+	EXPECT_EQ(left.n, 0);
+	publication_of(&pub, "fleet-base", 1, 0);
+	EXPECT_EQ(tree_left_allows(&left, &pub), 0);
+
+	strscpy_literal(l.tree_id, "fleet-base");
+	ASSERT_EQ(tree_left_add(&left, &l), 0);
+	ASSERT_EQ(tree_left_write(&left), 0);
+	ASSERT_EQ(tree_left_read(&back), 0);
+	ASSERT_EQ(back.n, 1);
+	EXPECT_STREQ(back.marks[0].tree_id, "fleet-base");
+	EXPECT_EQ(back.marks[0].generation, 5);
+	EXPECT_EQ(back.marks[0].last_seq, 12);
+
+	publication_of(&pub, "fleet-base", 5, 12);
+	EXPECT_EQ(tree_left_allows(&back, &pub), 0);
+	publication_of(&pub, "fleet-base", 9, 40);
+	EXPECT_EQ(tree_left_allows(&back, &pub), 0);
+	publication_of(&pub, "fleet-base", 4, 12);
+	EXPECT_EQ(tree_left_allows(&back, &pub), -ERANGE);
+	publication_of(&pub, "fleet-base", 5, 11);
+	EXPECT_EQ(tree_left_allows(&back, &pub), -ERANGE);
+	publication_of(&pub, "fleet-canary", 1, 0);
+	EXPECT_EQ(tree_left_allows(&back, &pub), 0);
+
+	/* A second leave of the tree raises its mark and never lowers it. */
+	l.generation = 3;
+	l.last_seq = 20;
+	ASSERT_EQ(tree_left_add(&back, &l), 0);
+	EXPECT_EQ(back.n, 1);
+	EXPECT_EQ(back.marks[0].generation, 5);
+	EXPECT_EQ(back.marks[0].last_seq, 20);
+	drop_tree();
+}
+
+/* A full record drops the tree left longest ago, never the leave. */
+static void left_trees_drop_the_oldest(void)
+{
+	static struct tree_left left;
+	static struct tree_publication pub;
+	struct tree_leaving l = { .generation = 5, .last_seq = 12 };
+	int i;
+
+	for (i = 0; i < TREE_LEFT_MAX; i++) {
+		ASSERT_TRUE(strsprintf(l.tree_id, sizeof(l.tree_id), "tree-%d",
+				       i) > 0);
+		ASSERT_EQ(tree_left_add(&left, &l), 0);
+	}
+	EXPECT_EQ(left.n, TREE_LEFT_MAX);
+	EXPECT_STREQ(left.marks[0].tree_id, "tree-0");
+	/* A tree left again is the one left last, with its mark raised. */
+	strscpy_literal(l.tree_id, "tree-0");
+	l.generation = 7;
+	l.last_seq = 3;
+	ASSERT_EQ(tree_left_add(&left, &l), 0);
+	EXPECT_EQ(left.n, TREE_LEFT_MAX);
+	EXPECT_STREQ(left.marks[0].tree_id, "tree-1");
+	EXPECT_STREQ(left.marks[TREE_LEFT_MAX - 1].tree_id, "tree-0");
+	EXPECT_EQ(left.marks[TREE_LEFT_MAX - 1].generation, 7);
+	EXPECT_EQ(left.marks[TREE_LEFT_MAX - 1].last_seq, 12);
+	/* One more tree takes the place of tree-1, which is forgotten. */
+	strscpy_literal(l.tree_id, "one-more");
+	ASSERT_EQ(tree_left_add(&left, &l), 0);
+	EXPECT_EQ(left.n, TREE_LEFT_MAX);
+	EXPECT_STREQ(left.marks[0].tree_id, "tree-2");
+	EXPECT_STREQ(left.marks[TREE_LEFT_MAX - 2].tree_id, "tree-0");
+	EXPECT_STREQ(left.marks[TREE_LEFT_MAX - 1].tree_id, "one-more");
+	publication_of(&pub, "tree-1", 1, 0);
+	EXPECT_EQ(tree_left_allows(&left, &pub), 0);
+	publication_of(&pub, "tree-0", 6, 12);
+	EXPECT_EQ(tree_left_allows(&left, &pub), -ERANGE);
+	publication_of(&pub, "tree-2", 4, 12);
+	EXPECT_EQ(tree_left_allows(&left, &pub), -ERANGE);
+}
+
+static int left(const char *doc, struct tree_left *out)
+{
+	return tree_left_parse(doc, strlen(doc), out);
+}
+
+static void left_record_names_each_tree_once(void)
+{
+	static struct tree_left l;
+
+	ASSERT_EQ(left("{\"schema\":1,\"trees\":[]}", &l), 0);
+	EXPECT_EQ(l.n, 0);
+	ASSERT_EQ(left("{\"schema\":1,\"trees\":["
+		       "{\"tree_id\":\"a\",\"generation\":1,\"last_seq\":2},"
+		       "{\"tree_id\":\"b\",\"generation\":0,\"last_seq\":0}]}",
+		       &l), 0);
+	EXPECT_EQ(l.n, 2);
+	EXPECT_STREQ(l.marks[1].tree_id, "b");
+	EXPECT_EQ(left("{\"schema\":2,\"trees\":[]}", &l), -EINVAL);
+	EXPECT_EQ(left("{\"schema\":1}", &l), -EINVAL);
+	EXPECT_EQ(left("{\"schema\":1,\"trees\":["
+		       "{\"tree_id\":\"a\",\"generation\":1,\"last_seq\":2},"
+		       "{\"tree_id\":\"a\",\"generation\":3,\"last_seq\":4}]}",
+		       &l), -EINVAL);
+	EXPECT_EQ(l.n, 0);
+	EXPECT_EQ(left("{\"schema\":1,\"trees\":["
+		       "{\"tree_id\":\"../a\",\"generation\":1,\"last_seq\":2}]}",
+		       &l), -EINVAL);
+	EXPECT_EQ(left("{\"schema\":1,\"trees\":["
+		       "{\"tree_id\":\"a\",\"generation\":-1,\"last_seq\":2}]}",
+		       &l), -EINVAL);
+	EXPECT_EQ(left("{\"schema\":1,\"trees\":["
+		       "{\"tree_id\":\"a\",\"generation\":1}]}", &l), -EINVAL);
+}
+
 /* As the format has it: blanks go but for those between a key and its =. */
 static void labels_are_cut_at_the_first_equals(void)
 {
@@ -210,8 +529,6 @@ static void labels_are_cut_at_the_first_equals(void)
 	EXPECT_EQ(n, 0);
 }
 
-static char top_dir[4096];
-
 static void use_tree(void)
 {
 	const char *tmp = getenv("TMPDIR");
@@ -230,12 +547,18 @@ static void use_tree(void)
 			       "%s/tree-eventlog", tree_dir) > 0);
 	ASSERT_TRUE(strsprintf(pending_path, sizeof(pending_path),
 			       "%s/pending.json", tree_dir) > 0);
+	ASSERT_TRUE(strsprintf(leaving_path, sizeof(leaving_path),
+			       "%s/tree-leaving.json", top_dir) > 0);
+	ASSERT_TRUE(strsprintf(left_path, sizeof(left_path),
+			       "%s/tree-left.json", top_dir) > 0);
 }
 
 static void drop_tree(void)
 {
 	unlink(state_path);
 	unlink(outcomes_path);
+	unlink(leaving_path);
+	unlink(left_path);
 	rmdir(tree_dir);
 	rmdir(top_dir);
 }
@@ -431,7 +754,7 @@ static void outcomes_gap_and_missing_line(void)
 	EXPECT_EQ(tree_outcomes_resume(2, history), -EBADMSG);
 
 	EXPECT_EQ(read_outcomes(OUTCOME_LINE(1, 0), 1), -EBADMSG);
-	EXPECT_EQ(read_outcomes(OUTCOME_LINE(1, 4), 1), -EBADMSG);
+	EXPECT_EQ(read_outcomes(OUTCOME_LINE(1, 5), 1), -EBADMSG);
 	EXPECT_EQ(read_outcomes(OUTCOME_LINE(0, 1), 1), -EBADMSG);
 	EXPECT_EQ(read_outcomes("\n" OUTCOME_LINE(1, 1), 1), -EBADMSG);
 	EXPECT_EQ(read_outcomes("not a line\n", 1), -EBADMSG);
@@ -442,6 +765,63 @@ static void outcomes_gap_and_missing_line(void)
 				"\"projection_root\":\"01\","
 				"\"history_root\":\"65\"}\n", 1), -EBADMSG);
 	EXPECT_EQ(read_outcomes("{\"schema\":1,\"seq\":1,\"outcome\":1}\n", 1),
+		  -EBADMSG);
+	drop_tree();
+}
+
+/*
+ * The record of a node that joined through a snapshot starts at the seq
+ * it joined at, and has no line below it.
+ */
+static void outcomes_start_at_a_join(void)
+{
+	__u8 codes[4] = {}, projection[32], history[32];
+	char *text;
+	size_t len;
+
+	use_tree();
+	memset(projection, 1, sizeof(projection));
+	memset(history, 101, sizeof(history));
+	EXPECT_EQ(tree_outcomes_join(0, projection, history), -EINVAL);
+	append_outcome(1, TREE_OUTCOME_APPLIED);
+	ASSERT_EQ(tree_outcomes_join(7, projection, history), 0);
+	ASSERT_EQ(read_file(outcomes_path, 4096, &text, &len), 0);
+	EXPECT_STREQ(text, OUTCOME_LINE(7, 4));
+	xfree(text, len + 1);
+
+	ASSERT_EQ(tree_outcomes_read(7, 7, codes, projection, history), 0);
+	EXPECT_EQ(projection[0], 1);
+	EXPECT_EQ(history[31], 101);
+	EXPECT_EQ(tree_outcomes_read(7, 8, codes, projection, history),
+		  -EBADMSG);
+	append_outcome(8, TREE_OUTCOME_UNMATCHED);
+	append_outcome(9, TREE_OUTCOME_APPLIED);
+	ASSERT_EQ(tree_outcomes_read(7, 9, codes, projection, history), 0);
+	EXPECT_EQ(codes[0], 2);
+	EXPECT_EQ(codes[1], 1);
+	EXPECT_EQ(projection[0], 1);
+	ASSERT_EQ(tree_outcomes_read(8, 9, codes, projection, history), 0);
+	expect_roots(projection, history, 8);
+
+	EXPECT_EQ(tree_outcomes_read(0, 9, codes, projection, history),
+		  -ERANGE);
+	EXPECT_EQ(tree_outcomes_read(0, 0, codes, projection, history), 0);
+	EXPECT_EQ(tree_outcomes_read(6, 9, codes, projection, history),
+		  -ERANGE);
+	EXPECT_EQ(tree_outcomes_resume(6, history), -ERANGE);
+	ASSERT_EQ(tree_outcomes_resume(8, history), 0);
+	EXPECT_EQ(history[0], 108);
+	EXPECT_EQ(tree_outcomes_read(7, 9, codes, projection, history),
+		  -EBADMSG);
+	ASSERT_EQ(tree_outcomes_resume(7, history), 0);
+	EXPECT_EQ(history[0], 101);
+
+	/* Only the first line is a join. */
+	EXPECT_EQ(read_outcomes(OUTCOME_LINE(1, 1) OUTCOME_LINE(2, 4), 2),
+		  -EBADMSG);
+	EXPECT_EQ(read_outcomes(OUTCOME_LINE(7, 4) OUTCOME_LINE(9, 1), 9),
+		  -ERANGE);
+	EXPECT_EQ(tree_outcomes_read(7, 9, codes, projection, history),
 		  -EBADMSG);
 	drop_tree();
 }
@@ -512,9 +892,14 @@ static void state_names_its_publication_head_and_base(void)
 	EXPECT_EQ(s.last_seq, 5);
 	EXPECT_EQ(s.head_seq, 7);
 	EXPECT_EQ(s.segment_base_seq, 2);
+	/* A node that has not synced yet has no place to read its tree at. */
+	EXPECT_STREQ(s.endpoint, "");
+	EXPECT_STREQ(s.reference, "");
 
 	s.head_seq = 9;
 	s.segment_base_seq = 4;
+	strscpy_literal(s.endpoint, "oci://registry.example/trees/prod");
+	strscpy_literal(s.reference, "stable");
 	ASSERT_EQ(tree_state_write(&s), 0);
 	ASSERT_EQ(tree_state_read(&back), 0);
 	EXPECT_STREQ(back.tree_id, "prod");
@@ -524,7 +909,69 @@ static void state_names_its_publication_head_and_base(void)
 	EXPECT_STREQ(back.projection_root_tpm, STATE_ROOT);
 	EXPECT_STREQ(back.manifest_digest, PENDING_DIGEST);
 	EXPECT_EQ(back.head_seq, 9);
+	EXPECT_STREQ(back.endpoint, "oci://registry.example/trees/prod");
+	EXPECT_STREQ(back.reference, "stable");
 	EXPECT_EQ(back.segment_base_seq, 4);
+	drop_tree();
+}
+
+#define STATE_JOIN(last, join, cursor, root, digest)			\
+	"{\"schema\":1,\"tree_id\":\"prod\",\"generation\":3,"		\
+	"\"last_seq\":" #last ","					\
+	"\"projection_root\":\"" STATE_ROOT "\","			\
+	"\"projection_root_tpm\":\"" STATE_ROOT "\","			\
+	"\"manifest_digest\":\"" PENDING_DIGEST "\",\"head_seq\":9,"	\
+	"\"segment_base_seq\":7,\"join_seq\":" #join ","		\
+	"\"join_cursor\":" #cursor ",\"join_history_root\":\"" root "\"," \
+	"\"join_manifest_digest\":\"" digest "\"}"
+
+static void state_records_a_join_whole(void)
+{
+	struct tree_state s, back;
+	char *text;
+	size_t len;
+
+	use_tree();
+	ASSERT_EQ(read_state(STATE_JOIN(0, 7, 3, STATE_ROOT, PENDING_DIGEST),
+			     &s), 0);
+	EXPECT_EQ(s.join_seq, 7);
+	EXPECT_EQ(s.join_cursor, 3);
+	EXPECT_STREQ(s.join_history_root, STATE_ROOT);
+	EXPECT_STREQ(s.join_manifest_digest, PENDING_DIGEST);
+	s.last_seq = 8;
+	s.join_cursor = 7;
+	ASSERT_EQ(tree_state_write(&s), 0);
+	ASSERT_EQ(tree_state_read(&back), 0);
+	EXPECT_EQ(back.last_seq, 8);
+	EXPECT_EQ(back.join_seq, 7);
+	EXPECT_EQ(back.join_cursor, 7);
+	EXPECT_STREQ(back.join_history_root, STATE_ROOT);
+	EXPECT_STREQ(back.join_manifest_digest, PENDING_DIGEST);
+
+	/* A cursor below the join is one of a node that walked. */
+	EXPECT_EQ(read_state(STATE_JOIN(5, 7, 7, STATE_ROOT, PENDING_DIGEST),
+			     &s), -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(0, 7, 8, STATE_ROOT, PENDING_DIGEST),
+			     &s), -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(0, 7, -1, STATE_ROOT, PENDING_DIGEST),
+			     &s), -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(0, -7, 0, STATE_ROOT, PENDING_DIGEST),
+			     &s), -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(0, 7, 3, "5c", PENDING_DIGEST), &s),
+		  -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(0, 7, 3, STATE_ROOT, "sha256:5c"),
+			     &s), -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(0, 7, 3, STATE_ROOT, ""), &s),
+		  -EINVAL);
+	/* Without a join, nothing of one. */
+	EXPECT_EQ(read_state(STATE_JOIN(5, 0, 0, STATE_ROOT, ""), &s),
+		  -EINVAL);
+	EXPECT_EQ(read_state(STATE_JOIN(5, 0, 2, "", ""), &s), -EINVAL);
+	ASSERT_EQ(read_state(STATE_JOIN(5, 0, 0, "", ""), &s), 0);
+	ASSERT_EQ(tree_state_write(&s), 0);
+	ASSERT_EQ(read_file(state_path, 4096, &text, &len), 0);
+	EXPECT_TRUE(!span_find(text, len, "join"));
+	xfree(text, len + 1);
 	drop_tree();
 }
 
@@ -590,14 +1037,23 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(config_with_a_nul_is_no_config),
 	UNIT_CASE(gzip_config_is_one_whole_member),
 	UNIT_CASE(pending_is_an_operation_in_flight),
+	UNIT_CASE(leaving_is_a_leave_in_progress),
+	UNIT_CASE(leaving_is_emitted_with_its_trees_and_its_cursor),
+	UNIT_CASE(leaving_reads_back_as_written),
+	UNIT_CASE(leaving_names_the_snapshot_of_its_join),
+	UNIT_CASE(left_tree_refuses_an_older_rejoin),
+	UNIT_CASE(left_trees_drop_the_oldest),
+	UNIT_CASE(left_record_names_each_tree_once),
 	UNIT_CASE(labels_are_cut_at_the_first_equals),
 	UNIT_CASE(outcomes_append_and_read_back),
 	UNIT_CASE(outcomes_torn_last_line_is_dropped),
 	UNIT_CASE(outcomes_resume_cuts_past_last_seq),
 	UNIT_CASE(outcomes_gap_and_missing_line),
+	UNIT_CASE(outcomes_start_at_a_join),
 	UNIT_CASE(outcomes_longer_line_is_malformed),
 	UNIT_CASE(outcomes_cover_the_state),
 	UNIT_CASE(state_names_its_publication_head_and_base),
+	UNIT_CASE(state_records_a_join_whole),
 	UNIT_CASE(state_needs_both_projection_roots),
 	UNIT_CASE(eventlog_matches_only_a_state_read),
 	{}

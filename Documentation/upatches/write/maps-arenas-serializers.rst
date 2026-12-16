@@ -56,6 +56,9 @@ with an MMU and a BPF JIT that supports arenas: x86-64, arm64, and
 riscv64 on CPUs with the Zacas extension. :doc:`/contribute/arch-support`
 lists the conditions.
 
+Allocate arena pages from the BPF program. The signed loader cannot
+initialize global ``__arena`` variables, so the builder rejects them.
+
 obs_table.h template
 --------------------
 
@@ -168,7 +171,7 @@ flag, it reads the interval that is still being collected and changes
 nothing, and ``obs_table.h`` marks such a page header as a peek.
 
 On a target, ``shirudo-map-export.timer`` runs ``shirudo upatch map
---all`` five seconds after each previous run, and every such run drains.
+--all`` 60 seconds after each previous run, and every such run drains.
 A manual ``shirudo upatch map <upatch> <map>`` drains too and takes the
 records away from the exporter. Add ``--peek`` to look without taking.
 

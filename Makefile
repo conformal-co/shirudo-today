@@ -51,7 +51,7 @@ export prefix exec_prefix bindir libexecdir sharedir libdir mandir completionsdi
        systemdunitdir udevrulesdir dracutmodulesdir SHIRUDO_TARGET_PKG_CONFIG_PATH \
        SHIRUDO_TARGET_STATIC_LIBDIR
 
-.PHONY: all help stock stock-unit-tests target target-deps target-deps-clean shirudo-target target-config shirudo-build quote-check quote-check-deps docs bpf-deps install install-target install-operator clean distclean config tests proofs proofs-cbmc proofs-lean4 sparse tags cscope
+.PHONY: all help stock stock-unit-tests target runtime target-deps target-deps-clean shirudo-target target-config shirudo-build quote-check quote-check-deps docs bpf-deps install install-target install-operator clean distclean config tests proofs proofs-cbmc proofs-lean4 sparse coccinelle tags cscope
 
 # make STOCK_KERNEL=1 builds build/stock/shirudo, the static PIE target
 # binary for stock distribution kernels, instead of the operator binary.
@@ -92,6 +92,10 @@ target-deps-clean:
 
 target: shirudo-target
 
+# Link a separate final ELF for the authenticated, fixed runtime mount.
+runtime: shirudo-target
+	+$(Q)$(MAKE) -f Makefile.shirudo PROFILE=target CONFIG_MK=config-target.mk shirudo-runtime
+
 shirudo-target:
 	+$(Q)$(MAKE) target-deps
 	+$(Q)$(MAKE) target-config
@@ -110,7 +114,7 @@ help:
 	  '  Stock kernels: make STOCK_KERNEL=1 (build/stock/shirudo), make stock-unit-tests' \
 	  '  Operator tools: make shirudo-build, make quote-check' \
 	  '  Local stack: make stack-up, make oci, make telemetry, make vm, make vm-enroll, make vm-sbom, make shields, make xtop, make stack-down' \
-	  '  Checks: make sparse' \
+	  '  Checks: make sparse, make coccinelle' \
 	  '  Source index: make tags (ctags), make cscope' \
 	  '  Install roles: make install-target, make install-operator' \
 	  '  Package: make -C packaging help' \
@@ -149,6 +153,9 @@ quote-check: quote-check-deps
 
 sparse: config
 	+$(Q)$(MAKE) -f Makefile.shirudo PROFILE=operator CONFIG_MK=config.mk sparse
+
+coccinelle:
+	+$(Q)$(MAKE) -f Makefile.shirudo coccinelle
 
 docs:
 	+$(Q)$(MAKE) -C Documentation serve

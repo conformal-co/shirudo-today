@@ -53,9 +53,9 @@ shirudo-build helper
 The code that signs artifacts is not in the core ``shirudo`` binary.
 Every operator command except ``genkey`` and the offline ``attest``
 commands executes a separate helper, ``shirudo-build``: ``build``, ``bpm
-build``, ``bpm push``, ``bpm tree append``, ``bpm tree show``, ``bpm
-config update``, ``image
-build``, ``image verify`` and ``keys vouch``. The helper links the
+build``, ``bpm push``, ``bpm tree create``, ``bpm tree append``, ``bpm
+tree show``, ``bpm config update``, ``image build``, ``image verify``
+and ``keys vouch``. The helper links the
 signer, runs clang to compile BPF and runs ``veritysetup`` to build and
 check images. The core binary finds it through ``SHIRUDO_BUILD``, then
 the installed path under ``libexec``, then ``PATH``.
@@ -176,7 +176,7 @@ the operator did not sign.
 The mark authorizes a process, not a person. Root can still run the
 runtime binary, and that process acts with authority within what its
 commands do: ``shirudo upatch map`` run by root reads upatch maps, and
-without ``--peek`` it drains a serializer-backed map. Every executable on
+an export without ``--peek`` drains a serializer-backed map. Every executable on
 the runtime image gets the same authority, so the image must hold only
 what is meant to have it, and no shells, interpreters or debuggers.
 :doc:`/internals/seal` explains the marks and labels in detail.
@@ -185,10 +185,11 @@ Agentless target
 ~~~~~~~~~~~~~~~~
 
 A target runs no daemon and listens on no socket. Every operation is a
-one-shot command, started by root or by a systemd unit, that does its work
-and exits: ``init`` at boot from the initrd and again from the root file
-system, package and tree updates and status keepalives every minute,
-and map export every five seconds.
+one-shot command that exits when it finishes. Two systemd service units
+run ``shirudo init`` during boot: ``shirudo-initrd.service`` in the
+initrd, then ``shirudo.service`` from the verified runtime after the
+switch to the root file system. Systemd timers run package and tree
+updates, status keepalives, and map exports about once a minute.
 :doc:`/reference/systemd-units` lists the units and timers.
 
 What must outlive a command is pinned in the private bpffs, and what must

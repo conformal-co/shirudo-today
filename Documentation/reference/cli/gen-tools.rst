@@ -58,9 +58,16 @@ root, no journal, 4096-byte blocks) and signs it with
 
 It refuses a source that contains a file named ``signing_key.pem``, a
 special file, a source that contains the keys directory, and for
-``--kind config`` any symbolic link. Files that do not fit ``--size``
-make it fail with ``<n> KiB of files do not fit an image of <size> MiB;
-raise --size``. Requires ``mkfs.ext4`` and ``veritysetup``.
+``--kind config`` any symbolic link. It also refuses a source with a
+certificate a target will not trust, one whose key is not ML-DSA-87:
+for ``--kind config`` a ``keys/trusted/*.der`` or a file of
+``etc/shirudo/bpm/keys/``, for ``--kind runtime`` ``keys/cert.der`` or
+an ``etc/shirudo/config-cert*.der``. A certificate under
+``keys/revoked/`` may hold any key. The message names the file:
+``keys: <file> is RSA; shirudo accepts only ML-DSA-87``. Files that do
+not fit ``--size`` make it fail with ``<n> KiB of files do not fit an
+image of <size> MiB; raise --size``. Requires ``mkfs.ext4`` and
+``veritysetup``.
 
 .. list-table::
    :header-rows: 1
@@ -86,7 +93,7 @@ raise --size``. Requires ``mkfs.ext4`` and ``veritysetup``.
      - File system size in MiB, 1 to 1048576.
    * - ``--builder``
      - ``$SHIRUDO_BUILD``, else ``shirudo-build``
-     - The helper that signs the root hash.
+     - The helper that checks the certificates and signs the root hash.
 
 shirudo-gen-runtime
 -------------------
@@ -114,8 +121,11 @@ settings pin. It holds:
   under their own paths, found with ``ldd``
 - each ``--extra-binary`` under ``usr/bin/`` with its libraries
 
-It prints the runtime invocation on standard error, for example
-``/run/shirudo/runtime/usr/bin/shirudo init`` for a static binary. With
+It refuses a ``--cert`` or a ``--config-cert`` whose key is not
+ML-DSA-87, as ``shirudo-gen-image`` does, before it stages a file.
+
+It prints the runtime invocation on standard error,
+``/run/shirudo/runtime/usr/bin/shirudo init``. With
 ``--unit-output`` it writes a systemd drop-in for ``shirudo.service``
 that clears ``EnvironmentFile=`` and ``ExecStart=`` and runs the runtime
 binary with ``init``. No drop-in is written for the other units.
@@ -172,10 +182,9 @@ shirudo-gen-verity
 
 .. code-block:: none
 
-   shirudo-gen-verity <filesystem-image> -o <prefix> [--kind config|runtime]
-                      [--keys-dir <dir>] [--key <signing-key>]
-                      [--cert <certificate>] [--salt <salt>]
-                      [--builder <helper>]
+   shirudo-gen-verity <filesystem.img> -o <prefix> [--kind config|runtime]
+                      [--keys-dir <dir>] [--key <signing_key.pem>]
+                      [--cert <cert.der>] [--salt <hex>] [--builder <path>]
 
 Formats the dm-verity hash tree of an existing ext4 image with
 ``veritysetup``, signs the root hash, verifies the result and prints the

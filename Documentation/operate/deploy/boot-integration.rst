@@ -120,7 +120,8 @@ Build the config image
 
 The config image holds the settings you can replace later with
 ``shirudo image update``. Its ``etc/shirudo/shirudo.conf`` is mandatory
-and accepts only ``eventlog.max_bytes`` and ``map_export.*`` keys.
+and accepts only ``eventlog.max_bytes``, ``map_export.*``, ``enroll.*``
+and ``tenant.*`` keys.
 
 1. Create the source tree of the config image on the operator host:
 
@@ -194,7 +195,8 @@ Build the runtime image
 
    .. code-block:: console
 
-      operator$ shirudo-gen-runtime --binary <target-binary> \
+      operator$ shirudo-gen-runtime --binary <runtime-binary> \
+          --bootstrap-binary <target-binary> \
           --bootstrap-conf runtime.conf --cert <bpf-cert> \
           --config-cert <config-keys-dir>/cert.der --output runtime \
           --keys-dir <config-keys-dir> --unit-output runtime-service.conf
@@ -292,85 +294,34 @@ writes the activation record there before it extends the config PCR.
 
 .. _unit-drop-ins:
 
-Install the unit drop-ins
--------------------------
+Unit drop-ins
+-------------
 
-The shipped units start the installed binary, ``/usr/bin/shirudo`` from
-the package. On an enforcing target that binary has no runtime authority, and shirudo refuses it before it does
-anything. Every target service needs a drop-in that runs the runtime
-image's binary instead. ``shirudo-initrd.service`` needs none: it runs in
-the initrd, from the binary the UKI authenticates.
+The shipped target units start ``/run/shirudo/runtime/usr/bin/shirudo``
+directly and gate on ``ConditionPathIsMountPoint=/run/shirudo/runtime``,
+so no service needs a drop-in. ``shirudo-initrd.service`` runs in the
+initrd, from the binary the UKI authenticates.
 
-1. Install the drop-in that ``shirudo-gen-runtime`` wrote:
+``make runtime`` builds ``<runtime-binary>``, the entry the services start
+directly (``shirudo-runtime``, installed by the target package as
+``/usr/libexec/shirudo/shirudo-runtime``). It never runs through a loader:
+only exec of that entry gets shirudo's full role.
 
-   .. code-block:: console
+The drop-in that ``shirudo-gen-runtime`` wrote for ``shirudo.service``
+starts the same command and also clears an ``EnvironmentFile=`` that an
+earlier drop-in names. To install it:
 
-      target# install -D -m 0644 runtime-service.conf \
-          /etc/systemd/system/shirudo.service.d/runtime.conf
+.. code-block:: console
 
-   For the static binary its directives are:
+   target# install -D -m 0644 runtime-service.conf \
+       /etc/systemd/system/shirudo.service.d/runtime.conf
+   target# systemctl daemon-reload
 
-   .. code-block:: ini
+A drop-in or override of your own keeps every ``ExecStart=`` on the
+runtime image's binary. A shirudo binary outside the image has no
+runtime authority on an enforcing target, and shirudo refuses it before
+it does anything.
 
-      [Service]
-      EnvironmentFile=
-      ExecStart=
-      ExecStart=/run/shirudo/runtime/usr/bin/shirudo init
-
-2. Write ``/etc/systemd/system/shirudo-keepalive.service.d/runtime.conf``:
-
-   .. code-block:: ini
-
-      [Service]
-      ExecStart=
-      ExecStart=/run/shirudo/runtime/usr/bin/shirudo status --otel
-
-3. Write ``/etc/systemd/system/shirudo-map-export.service.d/runtime.conf``:
-
-   .. code-block:: ini
-
-      [Service]
-      ExecStart=
-      ExecStart=/run/shirudo/runtime/usr/bin/shirudo upatch map --all
-
-4. Write ``/etc/systemd/system/shirudo-bpm-repo-update.service.d/runtime.conf``:
-
-   .. code-block:: ini
-
-      [Service]
-      ExecStart=
-      ExecStart=-/run/shirudo/runtime/usr/bin/shirudo bpm repo update
-      ExecStart=/run/shirudo/runtime/usr/bin/shirudo bpm upgrade
-
-   The leading ``-`` keeps the upgrade running when one registry cannot
-   be reached, as in the shipped unit.
-
-5. Write ``/etc/systemd/system/shirudo-bpm-tree-sync.service.d/runtime.conf``:
-
-   .. code-block:: ini
-
-      [Service]
-      ExecStart=
-      ExecStart=/run/shirudo/runtime/usr/bin/shirudo bpm tree sync
-
-6. Write ``/etc/systemd/system/shirudo-xdp-reconcile.service.d/runtime.conf``:
-
-   .. code-block:: ini
-
-      [Service]
-      ExecStart=
-      ExecStart=/run/shirudo/runtime/usr/bin/shirudo upatch reconcile
-
-7. Reload systemd:
-
-   .. code-block:: console
-
-      target# systemctl daemon-reload
-
-For a dynamically linked binary, use the invocation that
-``shirudo-gen-runtime`` printed, which runs the binary through the
-image's own loader and libraries, in place of
-``/run/shirudo/runtime/usr/bin/shirudo``.
 :doc:`/reference/systemd-units` lists the units and their schedules.
 
 The deb and rpm packages enable ``shirudo.service`` and the five timers
@@ -464,7 +415,7 @@ the command starts:
 .. code-block:: console
 
    target# /usr/bin/shirudo status
-   shirudo: image state: Permission denied
+   status: image state: Permission denied
 
 The exit status is 1. No wrapper ships for interactive use. Define an
 alias in your root shell:
@@ -473,9 +424,7 @@ alias in your root shell:
 
    target# alias shirudo=/run/shirudo/runtime/usr/bin/shirudo
 
-The operate pages write ``target# shirudo`` for this binary. A
-dynamically linked runtime binary runs through the image's loader, with
-the invocation that ``shirudo-gen-runtime`` prints. Of the target
+The operate pages write ``target# shirudo`` for this binary. Of the target
 commands, only ``version`` and ``help`` work from another copy.
 
 Boot and verify
@@ -495,34 +444,40 @@ Boot and verify
       Host:                  docs
       Roles:                 target
       Status:                ok
-      Version ID:            d0d7aa800303439023907d1979d917d46a21bec21f816689c138728a28e84af9
+      Version ID:            f6bdf3bac00f389e530f79e9c13ecb59df583dd60b6c2e491fb641f7c3e9b7d3
+      Initialized:           2026-12-11T16:41:31Z, in the initrd
 
       Conditions:
         TYPE               STATUS  DETAIL
         LsmAttached        OK      lsm/bpf link present and pinned
-        KeyringSealed      OK      bpf serial 272801410, dm-verity serial 799624487, pins match
+        KeyringSealed      OK      bpf serial 225748000, dm-verity serial 1067510859, pins match
         ChainIntact        OK      live register equals the eventlog replay
         UpatchesMeasured   OK      every pinned or archived upatch is in this boot's records
         TpmMeasured        OK      NV index 0x01818E00 readable
-        ConfigActive       OK      config 6d5ed552f448.. is active
+        ConfigActive       OK      config 0bf6491fdc7b.. is active
         XdpCovered         OK      every device an XDP upatch selects runs it
+        BinariesCovered    OK      every labeled or probed file has its label or its probes
+        TreeApplied        OK      no upatch tree configured
 
       Tamper attempts (this boot):
+        COUNTER               COUNT  MEANING
         LoadNotLoader            15  program load that is not a signed loader
         MapCreate                 1  map creation by another executable
         BpfCommand                8  detach, update, delete or unclassified bpf() command
-        BpffsUmount               1  unmount of the private bpffs
-        SealWrite                 1  write open of a sealed file
-        SealEntry                 2  entry into a sealed directory, or a sealed inode linked
 
       Integrity attempts (this boot):
         none
 
       Loaded upatches (1):
-        NAME                      LOCATION                       MAPS  MISSED  STATUS                        AGE
-        shirudo-test-basic        fentry/do_nanosleep               0       0  success                       1s
+        NAME                      LOCATION                       MAPS  MISSED  AGE
+        shirudo-test-basic        fentry/do_nanosleep               0       0  2s
 
-      Folded: keyrings, TPM measurement, assets (--show-full)
+      Events (this boot, 2):
+        TIME                  TYPE           NAME                DIGEST
+        2026-12-11T16:41:31Z  init           -                   781f2bbe0f725a1d..
+        2026-12-11T16:41:48Z  upatch_load    shirudo-test-basic  e318631b0aa5c94e..
+
+      Folded: keyrings, TPM measurement, config, assets (--show-full)
 
    Check for ``Status: ok`` and every condition ``OK``. The
    ``LsmAttached`` condition confirms the LSM link is pinned.
@@ -536,16 +491,17 @@ Boot and verify
    .. code-block:: console
 
       target# shirudo image status
-      Config root hash:      6d5ed552f4487728d1ccec8604ddb44b66b18e3430614c20bb4d284995f99f63
+      Root hash:             0bf6491fdc7bf8035c6a2ab68f205e966fd6e930003968d76b68c7cd357ad1cc
+      Next boot root hash:   none
       PCR:                   14
       Sequence:              1
-      TPM reset count:       1
-      Restart count:         0
-      Pending:               no
+      Reset count:           1
+      Restart count:         1
+      Activation pending:    no
       Consistent:            yes
 
-   ``Config root hash`` is the root of ``initial``, ``PCR`` is
-   ``config.pcr``, ``Pending`` is ``no`` and ``Consistent`` is ``yes``.
+   ``Root hash`` is the root of ``initial``, ``PCR`` is
+   ``config.pcr``, ``Activation pending`` is ``no`` and ``Consistent`` is ``yes``.
    The command exits 1 when the activation is pending or inconsistent,
    and ``--json`` prints the same fields as one JSON document.
 

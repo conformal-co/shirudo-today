@@ -197,7 +197,7 @@ Attestation
 
 To read the register without trusting the target, the operator chooses a
 fresh nonce and runs ``shirudo attest --nonce=<hex>`` on the target. The
-TPM certifies the patch register, quotes the selected PCRs and certifies
+TPM certifies the measurement register, quotes the selected PCRs and certifies
 the register again. The two readings must agree, and each signature is
 bound to the preceding step. The default PCRs are 0 to 7, 9 and 11 to 15.
 The TPM uses its attestation key, a restricted signing key
@@ -251,7 +251,7 @@ What attestation does not prove
 - ``shirudo attest verify`` passes weaker checks than the ones above when
   the operator omits options. Without ``--ak-name`` it only warns that the
   signer is not pinned. Without ``--cert`` or ``--expect-chain`` it checks
-  no expected state, and ``verdict: ok`` then means that the evidence is
+  no expected state, and ``Verdict: OK`` then means that the evidence is
   consistent with itself. ``--allow-runtime-events`` accepts any events
   after boot that replay. ``--require-initrd`` reads the target's own
   record, and pinning PCR 11 with ``--expect-bind-pcr`` is what shows that
@@ -259,8 +259,9 @@ What attestation does not prove
   lists these among the threats to resolve.
 - It says nothing about earlier boots, because the register clears at
   every TPM reset.
-- The evidence is signed with ECDSA on P-256, a classical algorithm,
-  because TPMs implement no post-quantum signature. The artifacts it
+- The evidence is signed with ECDSA on P-384, a classical algorithm,
+  because TPM chips in deployed machines implement no post-quantum
+  signature (:doc:`/concepts/background/pqc`). The artifacts it
   describes are signed with ML-DSA-87.
 - ``shirudo status`` and the telemetry a target exports are not evidence.
   Both are the target's own account, read through the target's own

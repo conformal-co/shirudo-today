@@ -1,6 +1,6 @@
 ---
 name: end2end-tests
-description: Writes shirudo's end-to-end tests in testing/end2end/, the t90?? self-tests that run first on the host, the t91?? tests node A runs, and the host tests t9109 to t9114 that end2end/host.sh runs against fresh nodes. Covers host.sh and its rounds, node-lib.sh (node_wait, node_sh b and edge), pipeline-lib.sh, the operator VM and operator.sh, the node roles and their config images, the registry and the keepalive backend, wiring a test into the run and into t1007, what the host needs, and the logs to read. Use when adding or changing an end-to-end test, a step of host.sh or operator.sh, or what the nodes are prepared with.
+description: Writes shirudo's end-to-end tests in testing/end2end/, the t90?? self-tests that run first on the host, the t91?? tests node A runs, and the host tests t9109 to t9115, t9121 and t9122 that end2end/host.sh runs against fresh nodes. Covers host.sh and its rounds, node-lib.sh (node_wait, node_sh b and edge), pipeline-lib.sh, the operator VM and operator.sh, the node roles and their config images, the registry and the keepalive backend, wiring a test into the run and into t1007, what the host needs, and the logs to read. Use when adding or changing an end-to-end test, a step of host.sh or operator.sh, or what the nodes are prepared with.
 paths:
   - "testing/end2end/**"
 ---
@@ -34,7 +34,7 @@ nodes. `<name>` below is `end2end-<pid>`, or `VM_NAME` when set.
 |---|---|---|---|
 | `t90??`, as `t9001` | on the host, before any VM | `test-lib.sh` | `run-tests.sh end2end` |
 | `t9101` to `t9107` | as root in node A, in number order, over SSH from the host | `integration-lib.sh`, `target_guard` | `run-target-tests.sh end2end` |
-| `t9109` to `t9114` | on the host, as the user who runs make, root in CI | `test-lib.sh`, `vm/stack-lib.sh`, `end2end/node-lib.sh`, `end2end/pipeline-lib.sh` | `host_test` in `host.sh`, in the order it names them |
+| `t9109` to `t9115`, `t9121`, `t9122` | on the host, as the user who runs make, root in CI | `test-lib.sh`, `vm/stack-lib.sh`, `end2end/node-lib.sh`, `end2end/pipeline-lib.sh` | `host_test` in `host.sh`, in the order it names them |
 
 | Node | VM | Role | When |
 |---|---|---|---|
@@ -42,9 +42,11 @@ nodes. `<name>` below is `end2end-<pid>`, or `VM_NAME` when set.
 | node A | `<name>-end2end` | `config-end2end`, `role=edge`, activated by `t9105` | beside node B |
 | node B | `<name>-end2end-b` | `config-core`, `role=core` | through round 1 |
 | edge node | `<name>-end2end-edge` | `config-edge`, `role=edge` | round 1: `t9109`, `t9110`, `t9112` |
-| second pair | `<name>-2-end2end-edge`, `<name>-2-end2end-b` | as above | round 2: `t9111` |
+| second pair | `<name>-2-end2end-edge`, `<name>-2-end2end-b` | as above | round 2: `t9111`, then `t9121` on its edge node, which activates `config-assign` |
 | third edge node | `<name>-3-end2end-edge` | `role=edge` | round 3, x86-64 only: `t9113` |
 | fourth edge node | `<name>-4-end2end-edge` | `role=edge` | round 4: `t9114` |
+| fifth edge node | `<name>-5-end2end-edge` | `role=edge` | round 5: `t9122`, which activates `config-assign` |
+| sixth edge node | `<name>-6-end2end-edge` | `role=edge` | round 6, x86-64 only: `t9115` |
 
 The nodes beside node A boot in node mode (`make -C testing
 vm-node-end2end END2END_NODE=b|edge`): prepared like node A, with their
@@ -83,7 +85,7 @@ the registry and the backend, and reaches every node.
 
    ```sh
    [ -n "${END2END_BACKEND-}" ] && [ -n "${END2END_KEYS-}" ] ||
-   	test_skip_all "end2end/host.sh runs it after t9111, with a keepalive backend"
+   	test_skip_all "end2end/host.sh runs it after t9121, with a keepalive backend"
    ```
 
    then sources `./vm/stack-lib.sh`, `./end2end/node-lib.sh` and
@@ -93,7 +95,9 @@ the registry and the backend, and reaches every node.
 3. Set what `pipeline-lib.sh` reads before calling it: `W`, `CHECKS`,
    `STATE`, `RUNTIME`, `E2E`, `STACK_NAME`, `TREE_ID` and `WINDOW` where
    used, and `S`, `KEYS`, `BACKEND`, `REGISTRY` and `TREE` for
-   `tree_append_pushed`, `tree_ingest`, `sync_to` and `head_report`.
+   `tree_append_pushed`, `tree_ingest`, `sync_to` and `head_report`,
+   `FIX` and `REPO` for `packages_build`, and `MOCK`, `PORT` and
+   `FIXTURES` for `mock_start`.
 4. Act through the libraries rather than open-coding SSH, SQL or
    registry calls:
    - `node-lib.sh`: `node_wait <node> [<seconds>]`, `node_sh <node>
@@ -107,9 +111,26 @@ the registry and the backend, and reaches every node.
      node's records against the backend's rows; `registry_mark` and
      `requests` to read what the registry served between two marks;
      `manifest_status`, `tree_append_pushed`, `tree_ingest`, `sync_to`
-     and `head_report` for a package rolled out to the edge node.
+     and `head_report` for a package rolled out to the edge node;
+     `packages_build <release>/<upatch>...` and `payload <release>
+     <upatch>` for the packages of `fixtures/pipeline`; `mock_start
+     <mode> <tree ID> <repository>` and `mock_stop` for the tree service
+     `helper/tree-mock.py`.
    - `testing/vm/stack-lib.sh`: `stack_backend_schema`,
      `stack_backend_client`, `stack_oci_log`.
+   A test that needs a service a node calls starts it on the host,
+   where the nodes reach it as `10.0.2.2`, and gives the node a config
+   image of the bundle that names it: `t9121` starts
+   `helper/tree-mock.py` under `enroll-server.pem` of
+   `$TEST_VM_HOST_BUNDLE/verity`, which names that address, and
+   activates `config-assign` with `image update`. While a sync waits
+   for such a service it holds the config operation lock, so the test
+   reads files and `systemctl` meanwhile and runs no `shirudo` command
+   in the node.
+   A test that needs the registry to lose a manifest, or to serve other
+   bytes for its digest, changes the file the registry keeps it in, as
+   `registry_loses` and `registry_serves` of `t9122` do with `docker
+   exec`: the round's registry is thrown away after it.
 5. A test that needs an empty backend drops and loads it again, as the
    case `the backend starts empty` of `t9113` does; one that needs a
    tree from scratch checks that the registry holds none
@@ -117,7 +138,9 @@ the registry and the backend, and reaches every node.
 6. Build what it publishes on the host: a Beefile under
    `testing/fixtures/pipeline/<package>/` built with `"$S" bpm build`
    (`t9109` builds `xfs-fix`), or a package published with
-   `tools/put-shields` (`t9113`, `t9114`). What needs a JDK the operator
+   `tools/put-shields` (`t9113`, `t9114`), or a package built from a
+   upatch's own source with a Beefile of `testing/fixtures/<package>/`
+   and pushed with `"$S" bpm push` (`t9115`). What needs a JDK the operator
    VM builds (`build_shield_jars` in `operator.sh`) and `host.sh` copies
    to `$E2E/shield/`.
 7. Wire it into the run, all in the same commit:
@@ -166,7 +189,11 @@ Everything a VM goal needs (the `testing` skill, "Before a VM goal" and
 "Run unconfined"), and also: `docker`, which `host.sh` requires;
 tpm2-tools, swtpm-tools, the swtpm TCTI `libtss2-tcti-swtpm0t64` and
 `openssl` for the nodes' vTPM builder; network the first time, for the
-operator VM's image (clang 23 from apt.llvm.org, a JDK);
+operator VM's image (clang 23 from apt.llvm.org, a JDK), and on every
+run for the libraries of `upatches/java-pqc-tls`, which the operator VM
+fetches from Maven Central, or from Google's mirror of it when Central
+refuses, unless `upatches/java-pqc-tls/fetch-libs.sh`
+has left them in the checkout;
 `TEST_VM_HOST_PRIVATE_DIR` outside the checkout; and the memory of
 three guests at once, about 10 GiB with the defaults, plus five
 containers. `make -C testing end2end` builds the quote checker

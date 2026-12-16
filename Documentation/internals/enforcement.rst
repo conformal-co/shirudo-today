@@ -59,8 +59,8 @@ The objects share eight maps, which ``init`` hands from ``bpf2`` to
        root hash, the ``.bpf``
        keyring serial and kind, the serials of the enrolled keys, the
        ``.dm-verity`` keyring and key serials, the NV index, the NV
-       writer's public modulus and seed, and the ECC endorsement key
-       name used to salt authenticated sessions. Created with
+       writer's public modulus and seed, and the name of the session
+       key used to salt authenticated sessions. Created with
        ``BPF_F_RDONLY_PROG``, so the verifier refuses any BPF program
        that writes it; only ``init``'s one update before the freeze
        populates it.
@@ -389,7 +389,7 @@ Hooks in bpf2
        point: ``BpffsUmountAbove``. Rmdir by a runtime task outside its
        grant counts as ``PinUnlink``.
      - On the private bpffs a runtime task also needs a per-task grant
-       to unlink or remove an upatch directory or its children. The
+       to unlink or remove a upatch directory or its children. The
        ioctl hooks issue and release the grant on the open directory.
        Removing that directory or committing an exec clears it.
        Renames are refused after bootstrap.

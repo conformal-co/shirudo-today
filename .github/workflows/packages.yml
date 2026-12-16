@@ -143,7 +143,7 @@ jobs:
             SHIRUDO=/usr/bin/shirudo \
               SHIRUDO_BUILD=/usr/libexec/shirudo/shirudo-build \
               SHIRUDO_GEN_RUNTIME=/usr/libexec/shirudo/gen-image/shirudo-gen-runtime \
-              sh .github/scripts/check-runtime-image.sh shirudo-target
+              sh .github/scripts/check-runtime-image.sh shirudo-runtime shirudo-target
 
             # Verify that shirudo build works without a local copy of vmlinux.h
             rm -rf /tmp/shirudo-smoke && mkdir -p /tmp/shirudo-smoke
@@ -430,7 +430,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     container:
-      image: fedora:45
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
       options: --ulimit memlock=-1:-1
 
     steps:

@@ -21,9 +21,9 @@ Usage
 
 .. code-block:: none
 
-   shirudo upatch unload [--expect-chain=<register>] [--expect-version-id=<version-id>]
-                         [--no-precheck] [--no-version-check] [--report=<path>]
-                         <directive>
+   shirudo upatch unload [--expect-chain <register>]
+                         [--expect-version-id <version-id>]
+                         [--report <path>] <directive>
 
 The options are those of :doc:`upatch-load`, with the same meaning.
 
@@ -37,7 +37,8 @@ both in signed sections (see :doc:`build`). ``unload``:
 #. Reads the directive once into a private staging file and refuses a
    LOAD artifact, a directive whose target name is not signed or differs
    from the header, and an unsafe name (``parser_rejected``).
-#. Runs the pre-flight checks of ``load``, unless ``--no-precheck``.
+#. Runs the pre-flight checks of ``load``, which ``bpm`` skips when it
+   removes a package.
 #. Refuses when the eventlog would exceed ``eventlog.max_bytes``
    (``eventlog_full``).
 #. Takes the register lock, which it holds to the end, and undoes the
@@ -100,14 +101,6 @@ Options
      - none
      - Refuse unless this binary's ``SHIRUDO_VERSION_ID`` equals the
        value.
-   * - ``--no-version-check``
-     - none
-     - off
-     - Skip the ``--expect-version-id`` comparison.
-   * - ``--no-precheck``
-     - none
-     - off
-     - Skip the pre-flight checks, with a warning.
    * - ``--report``
      - ``<path>`` or ``-``
      - none
@@ -170,8 +163,8 @@ A directive that expects a different payload is refused:
 
    target# shirudo upatch unload --report=- shirudo-test-basic-mismatch.unload.upatch
    upatch unload: signed loader accepted, keyring 272801410, 165 instructions
-   upatch unload: payload_mismatch, the upatch loaded under 'shirudo-test-basic' is not what the directive expects; refused
-   upatch unload failed: name=shirudo-test-basic phase=pin category=payload_mismatch err=1 (Operation not permitted) message=loaded payload does not match directive
+   upatch unload: refused (category: payload_mismatch): the upatch loaded under 'shirudo-test-basic' is not what the directive expects
+   upatch unload: shirudo-test-basic was not unloaded (phase: pin, category: payload_mismatch): loaded payload does not match directive
 
 The report of that refusal carries ``"phase":"pin"``,
 ``"errno_name":"EPERM"`` and ``"category":"payload_mismatch"``.

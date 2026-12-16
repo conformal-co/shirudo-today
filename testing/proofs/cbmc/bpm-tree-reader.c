@@ -7,9 +7,13 @@
  * with a value and below its limit, and an operation only whole, with a
  * positive seq, no empty selector list and room in the publication. And
  * the publications tree_publication_check() then accepts: a parent that is
- * none or a "sha256:" digest, a base at 0 without the segment keys, past 0
- * with an operation, a "sha256:" digest and a root of 64 hex digits each,
- * and operations that run from the base to the head.
+ * none or a "sha256:" digest, up to two trees it accepts nodes from, each
+ * a tree ID, another tree's and named once, or a count out of range, a
+ * base at 0 without the segment keys, past 0 with an operation, a
+ * "sha256:" digest and a root of 64 hex digits each, a snapshot named
+ * only past 0, by a "sha256:" digest and with TREE_MAX_LIVE_OPS operations
+ * at most, and operations that run from the base to the head. A tree ID is one byte here, and
+ * bpm_package_name_ok() a stub: bpm-names proves which names it takes.
  */
 
 /* util/malloc.c and util/string.c behind a file that includes their headers. */
@@ -75,6 +79,7 @@ static void take_operation(void)
 	int ret;
 
 	r->pub = &pub;
+	r->max_operations = TREE_MAX_OPS;
 	r->lists = lists;
 	o->selector.kconfig = NULL;
 	o->selector.n_kconfig = 0;
@@ -130,16 +135,44 @@ static bool sha256_named(const char *s)
 	return str_skip_prefix(&s, "sha256:") && hex_digits(s);
 }
 
+bool bpm_package_name_ok(const char *s)
+{
+	return s[0] && s[0] != '!';
+}
+
+/* Each a tree ID, not the publication's own, and none twice. */
+static bool accepts_distinct(const struct tree_publication *pub)
+{
+	const char *own = pub->tree_id, *a = pub->accepts[0];
+	const char *b = pub->accepts[1];
+	int n = pub->n_accepts;
+
+	if (n < 0 || n > TREE_MAX_ACCEPTS)
+		return false;
+	if (n >= 1 && (!bpm_package_name_ok(a) || a[0] == own[0]))
+		return false;
+	if (n >= 2 && (!bpm_package_name_ok(b) || b[0] == own[0] ||
+		       b[0] == a[0]))
+		return false;
+	return true;
+}
+
 /* LEN operations, any parent, any base and head, the first at any seq. */
 static void check(void)
 {
 	struct tree_operation *op = any_bytes(sizeof(*op));
 	struct tree_publication pub;
-	bool named, keys, runs, parent;
+	bool named, keys, runs, parent, snapshot;
 	__s64 base, head, first;
-	int ret;
+	int ret, n_accepts;
 
 	__CPROVER_assume(base >= 0 && base < INT64_MAX);
+	__CPROVER_assume(n_accepts == -1 || n_accepts == TREE_MAX_ACCEPTS + 1 ||
+			 (n_accepts >= 0 && n_accepts <= 2));
+	pub.n_accepts = n_accepts;
+	pub.tree_id[1] = '\0';
+	pub.accepts[0][1] = '\0';
+	pub.accepts[1][1] = '\0';
 	pub.base_seq = base;
 	pub.operations = op;
 	pub.n_operations = LEN;
@@ -151,7 +184,14 @@ static void check(void)
 	pub.segment_manifest_digest[sizeof(pub.segment_manifest_digest) - 1] =
 		'\0';
 	pub.history_root[sizeof(pub.history_root) - 1] = '\0';
+	pub.snapshot_manifest_digest[sizeof(pub.snapshot_manifest_digest) - 1] =
+		'\0';
 	ret = tree_publication_check(&pub);
+	snapshot = pub.snapshot_manifest_digest[0] ?
+		   base && sha256_named(pub.snapshot_manifest_digest) &&
+		   pub.snapshot_operations >= 0 &&
+		   pub.snapshot_operations <= TREE_MAX_LIVE_OPS :
+		   !pub.snapshot_operations;
 	parent = !pub.parent_manifest_digest[0] ||
 		 sha256_named(pub.parent_manifest_digest);
 	keys = pub.segment_manifest_digest[0] || pub.history_root[0];
@@ -159,12 +199,14 @@ static void check(void)
 		hex_digits(pub.history_root);
 	runs = LEN ? first == base + 1 && head == first : head == base;
 	__CPROVER_assert(ret == 0 || ret == -EINVAL, "0 or -EINVAL");
-	__CPROVER_assert(!ret == (parent && runs &&
-				  (base ? LEN && named : !keys)),
-			 "a parent that is none or a digest, the first segment "
-			 "without the segment keys, a later one with an "
-			 "operation and both keys well formed, and operations "
-			 "from the base to the head");
+	__CPROVER_assert(!ret == (parent && runs && accepts_distinct(&pub) &&
+				  snapshot && (base ? LEN && named : !keys)),
+			 "a parent that is none or a digest, accepted trees "
+			 "that are tree IDs of other trees, each once, the "
+			 "first segment without the segment keys, a later one "
+			 "with an operation and both keys well formed, a "
+			 "snapshot only past the first and well formed, and "
+			 "operations from the base to the head");
 }
 
 void harness(void)

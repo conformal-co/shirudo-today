@@ -142,9 +142,11 @@ userspace:
    would attach and never run.
 6. Each link is compared with the site its signed metadata names, as
    far as the kernel reports it (`Minimum kernels`_).
-7. The payload digest is recorded in ``/run/shirudo/pins/<name>.pin``,
-   where a patched kernel keeps it in an xattr of the bpffs pin
-   directory, which a stock kernel's bpffs does not take.
+7. A stock kernel's bpffs takes no extended attributes. The load writes
+   the payload digest to ``/run/shirudo/pins/<name>.pin``. For uprobes it
+   also records the probed files in ``<name>.probed`` and the path of the
+   first single uprobe or uretprobe in ``<name>.uprobe`` when present.
+   These files are readable only by root. Unloading removes them.
 
 ``shirudo upatch unload`` verifies the directive's signature the same
 way, without loading it into the kernel. A package's ``cert.der`` must

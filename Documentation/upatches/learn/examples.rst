@@ -12,8 +12,18 @@ The tree ships packages under :src:`upatches/`: ``kernel-obs``, a
 complete observability package with arena tables, serializers, decoders
 and generated ``.rodata``, in ``kernel-cve`` three small CVE
 detectors exported from a mitigation campaign and one CVE mitigation,
-each a package of its own, and ``app-sandbox``, which enforces with
-policy labels and generated ``.rodata``.
+each a package of its own, ``app-sandbox``, which enforces with
+policy labels and generated ``.rodata``, ``tls-pqc-kex``, which
+changes what a function of a userspace library answers in the tasks
+its policy labels select, ``java-pqc-tls``, a Java agent, and
+``java-watch``, which keeps a table of state rather than of events in
+its arena.
+
+Beyond the packages in this tree, third-party projects publish
+registries of upatches, which the `community page
+<https://shirudo.dev/community.html>`__ lists. The shirudo-dev community
+has not reviewed or vouched for them: review each package before you
+sign and publish it with your own key.
 
 kernel-obs
 ----------
@@ -39,7 +49,8 @@ kernel-obs
        ``priv`` and ``file``: one ``obs_table.h`` instance each, all in the
        arena ``obs_i_arena``, each with a serializer and a log decoder
    * - Counters
-     - ``watch_stat``, a per-CPU array with a metric decoder
+     - ``watch_stat`` in ``kernel-obs`` and ``userns_unshare`` in
+       ``userns-unshare-counter``: per-CPU maps with metric decoders
    * - Test-run program
      - ``shirudo_test__kernel_obs`` allocates every table in the arena at
        load
@@ -186,6 +197,157 @@ fails the build for rules without a policy table. The package's
 cover. ``t9114-app-sandbox`` takes the package from its sources to a
 node and back (:ref:`testing-sandbox`), and :src:`tools/put-shields`
 publishes it with the shields of ``kernel-cve``.
+
+tls-pqc-kex
+-----------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Item
+     - Content
+   * - Package
+     - ``tls-pqc-kex``, from :src:`upatches/tls-pqc-kex/Beefile`
+   * - upatch
+     - ``tls-pqc-kex``, built from ``tls-pqc-kex.bpf.c``: two ``uprobe``
+       programs
+   * - Attach kinds
+     - ``uprobe/<path>:0x<offset>`` at the entry of two static functions
+       of OpenSSL's ``libssl.so.3``, ``ssl_security_default_callback()``
+       and ``ossl_statem_fatal()``
+   * - Policy labels
+     - one ``[[upatches.policy]]`` table per server, ``apache`` and
+       ``nginx``, each a bit and the path of the server's binary
+   * - Counters
+     - ``kex``, a per-CPU hash map with a metric decoder: the TLS
+       handshakes that passed and the ones the upatch blocked, by server
+       and key exchange
+   * - Task storage
+     - ``handshakes``: what OpenSSL was answered for the ClientHello a
+       task is working on
+   * - Enforces
+     - in the tasks that carry the bit of a server, a TLS handshake
+       completes only in TLS 1.3 and with a group that has ML-KEM
+   * - Tree entry
+     - none: the package is for one build of libssl on x86-64
+
+OpenSSL asks its security callback before it uses a protocol version or
+a group. The first program runs at the entry of the default callback
+and refuses by writing registers (:doc:`/upatches/write/attach-kinds`):
+for a version other than TLS 1.3 and for a group without ML-KEM it sets
+the result register to 0 and the instruction pointer to the function's
+own ``ret``, so OpenSSL gets a refusal from a callback that never ran.
+The second program runs where OpenSSL ends a handshake and counts the
+ones that ended on such a refusal.
+
+Every program that loads the library runs the probes, so the programs
+return for a task whose policy bits in ``shirudo_task_policy`` hold no
+server's bit. A task carries the bit once it executed the server's
+binary, which the load labels, and so do the tasks it starts. The
+counters take the server from the same bits.
+
+Both functions are static, so the sections name file offsets, and the
+source keeps them with two more constants of that build of libssl in
+one place. The builder signs the build ID of the library into the
+upatch, and a target with another build refuses the load with
+``binary_mismatch``. The package's ``README.md`` says how to read the
+constants of another build, what the counters count, what the upatch
+costs and what it does not cover: it removes key exchanges and adds
+none, leaves certificates as they are, needs a restart of the servers
+after its first load, and no longer applies to a server restarted onto
+a binary or a libssl that a package upgrade replaced.
+``t9115-tls-pqc-kex`` builds the package against a node's ``libssl``
+with a Beefile that adds a tree entry, and takes it through a tree to
+the node and back (:ref:`testing-tls`).
+:doc:`/start/guides/post-quantum-tls` takes it through the same steps by
+hand on the test VM, with nginx.
+
+java-pqc-tls
+------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Item
+     - Content
+   * - Package
+     - ``java-pqc-tls``, from :src:`upatches/java-pqc-tls/Beefile`
+   * - upatch
+     - ``java-pqc-tls``, a Java upatch (``type = "java"``) built from
+       ``java-pqc-tls.jar`` by :src:`upatches/java-pqc-tls/build.sh`
+   * - Reaches
+     - the JVMs that start with its ``-javaagent`` option, see
+       :doc:`/upatches/write/java-agents`
+   * - Enforces
+     - the JVM's TLS takes hybrid ML-KEM groups on TLS 1.3 alone, and
+       refuses a peer without them; in ``prefer`` mode, the hybrid
+       ``X25519MLKEM768`` first and classical groups after it
+   * - Tree entry
+     - none: the build fetches its libraries from Maven Central
+
+JDK 21.0.13.1 offers classical groups alone in TLS, and JDK 25.0.5.1
+also offers ``X25519MLKEM768``. On a JDK without it, the agent registers
+BouncyCastle's JSSE provider in the first place, which then builds the
+default ``SSLContext`` as well, and rewrites the two
+``SSLContext.getInstance`` overloads that take a provider so that code
+pinning ``SunJSSE`` gets it too. BouncyCastle loads at the JVM's first
+TLS use, so a JVM that never uses TLS does not pay for it. BouncyCastle
+and ASM load through a class loader of their own, so they cannot clash
+with the application's copies.
+
+The agent decides the key exchange. It leaves certificates and the
+algorithms an application uses outside TLS as they are, and it does not
+reach a library with its own TLS, such as Netty on tcnative. A
+connection that is open at the load keeps its keys, so the JVM restarts
+to take the policy fully. The package's ``README.md`` gives the modes,
+the limits and the build, and ``test/run-tests.sh`` runs the agent
+against OpenSSL on one or several JDKs and reads the negotiated group
+from OpenSSL's side.
+``t9113-shield-rollout`` takes it through a tree to a node and back,
+against the peers ``t9115`` checks ``tls-pqc-kex`` with
+(:ref:`testing-shield`), and :doc:`/start/guides/post-quantum-java`
+takes it through the same steps by hand on the test VM.
+
+java-watch
+----------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Item
+     - Content
+   * - Package
+     - ``java-watch``, from :src:`upatches/java-watch/Beefile`
+   * - upatch
+     - ``java-watch``, built from ``java-watch.bpf.c``
+   * - Attach kinds
+     - ``lsm/mmap_file`` for a JVM mapping ``libjvm.so``,
+       ``lsm.s/file_open`` for its opens of sealed agent jars,
+       ``lsm/bprm_committed_creds`` and ``tp_btf/sched_process_exit``
+       for its end
+   * - Table
+     - ``jvms``: 512 slots in the arena ``obs_i_arena``, one per running
+       JVM, with a serializer and a log decoder
+   * - Test-run program
+     - ``shirudo_test__java_watch`` allocates the table at load and
+       lists the JVMs already running, with their agents unknown
+   * - Enforces
+     - nothing, every hook observes
+
+``kernel-obs`` tables hold one export interval of events, and an export
+drains them. ``java-watch`` holds the JVMs that run now: a slot is taken
+when a JVM maps ``libjvm.so`` and freed when its process exits or
+executes another program, so every read returns the whole list and
+takes nothing away. A slot's sequence word carries its state and a
+generation, and the serializer reads it as a seqlock reader.
+``t3121-java-watch`` loads it with real JVMs
+(:doc:`/contribute/testing/test-coverage`).
+
+.. include:: ../../../upatches/java-watch/README.md
+   :parser: myst_parser.sphinx_
 
 Related
 -------

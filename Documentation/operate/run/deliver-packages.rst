@@ -91,11 +91,13 @@ system have no effect while a config image is active.
      - ``bpm install``, ``bpm upgrade``, ``bpm uninstall``
 
 While a config image is active, the target refuses local changes to
-these inputs. ``bpm config register add``, ``remove`` and ``rm`` exit 1
-with ``image mode: change repository definitions and keys in a signed
-config image, then run `shirudo image update```. ``bpm key add`` exits 1
-with ``image mode: add vouched BPF signers to the signed config selected
-for boot and reboot to enroll them``.
+these inputs. ``bpm config register add`` exits 1 with ``bpm config
+register add: in image mode the sources come from the signed config
+image; change them there, then run `shirudo image update```, and
+``remove`` and ``rm`` with the same message under their own name.
+``bpm key add`` exits 1 with ``bpm key add: in image mode, add vouched
+BPF signers to the signed config selected for boot, then reboot to
+enroll them``.
 
 systemd reads ``/etc/shirudo/bpm/environment`` for the two package
 services. The file can set registry credentials (``BPM_OCI_USERNAME``
@@ -162,8 +164,8 @@ Add a repository
 
       target# shirudo bpm config register list
 
-   The command prints ``Registered sources:`` and one repository name
-   per line, or ``none``.
+   The command prints ``Registered sources (<n>):`` and a table of each
+   source's name, registry and index repository, or ``none``.
 
 #. Fetch the repository's index now instead of waiting for the timer:
 
@@ -194,9 +196,9 @@ while it runs.
           --keys-dir <config-keys-dir> --kind config
 
    ``<config-root>`` is the source directory. It must contain
-   ``etc/shirudo/shirudo.conf``, which accepts only ``eventlog.max_bytes``
-   and ``map_export.*`` keys, and it must not contain symbolic links or
-   special files. ``<prefix>`` is the output path without a suffix: the
+   ``etc/shirudo/shirudo.conf``, which accepts only ``eventlog.max_bytes``,
+   ``map_export.*``, ``enroll.*`` and ``tenant.*`` keys, and it must not
+   contain symbolic links or special files. ``<prefix>`` is the output path without a suffix: the
    command writes ``<prefix>.img``, ``<prefix>.verity``,
    ``<prefix>.roothash`` and ``<prefix>.p7s`` and refuses to replace an
    existing file. ``<config-keys-dir>`` holds the key whose certificate
@@ -232,19 +234,20 @@ while it runs.
    .. code-block:: console
 
       target# shirudo image status
-      Config root hash:      6d5ed552f4487728d1ccec8604ddb44b66b18e3430614c20bb4d284995f99f63
+      Root hash:             6d5ed552f4487728d1ccec8604ddb44b66b18e3430614c20bb4d284995f99f63
+      Next boot root hash:   none
       PCR:                   14
       Sequence:              1
-      TPM reset count:       1
+      Reset count:           1
       Restart count:         0
-      Pending:               no
+      Activation pending:    no
       Consistent:            yes
 
    This output is from a target that runs its boot config. After an
-   update, ``Config root hash`` is the root that ``image verify`` printed
-   and ``Sequence`` is higher. ``Pending`` must be ``no`` and
-   ``Consistent`` must be ``yes``. The command exits 1 otherwise, and
-   ``--json`` prints the same fields as one JSON document. If an
+   update, ``Root hash`` is the root that ``image verify`` printed
+   and ``Sequence`` is higher. ``Activation pending`` must be ``no`` and
+   ``Consistent`` must be ``yes``. The command exits 1 when it is ``no``,
+   and ``--json`` prints the same fields as one JSON document. If an
    activation stays pending, follow :doc:`/operate/maintain/backup-recovery`.
 
 Install a package
@@ -268,7 +271,7 @@ Install a package
 
       target# shirudo bpm list
 
-   The command prints ``Installed packages:``, a header and one line per
+   The command prints ``Installed packages (<n>):``, a header and one line per
    installed package: its name, its version and the repository it came
    from, or ``direct`` for an ``oci://`` install. With no package
    installed it prints ``none``.
@@ -278,9 +281,9 @@ Install a package
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
-        NAME                      LOADED  TYPE    KIND  PAYLOAD
-        shirudo-test-basic        yes     load    bpf   8aee7072a1a15e4d..
+      upatches (1):
+        NAME                      LOADED  ARCHIVED  TYPE    KIND  PAYLOAD
+        shirudo-test-basic        yes     yes       load    bpf   8aee7072a1a15e4d..
 
    This target holds one upatch, loaded by hand. A package's upatches
    appear the same way, one line each.
@@ -353,7 +356,9 @@ Follow the upatch tree
 
 The upatch tree is a signed, ordered list of ``add`` and ``delete``
 operations that you append on the operator host with
-``shirudo bpm tree append``. Each operation can carry selectors on the
+``shirudo bpm tree append``. ``shirudo bpm tree create`` publishes a
+tree before its first operation, which a target follows and loads
+nothing from. Each operation can carry selectors on the
 kernel release, kernel build ID, architecture, kernel configuration and
 node labels, so one publication serves a mixed fleet.
 
@@ -368,6 +373,12 @@ node labels, so one publication serves a mixed fleet.
    ``<repository>`` is the tree's repository and ``<reference>`` the
    tag ``bpm tree append`` published to, ``stable`` unless you chose
    another.
+
+   Add ``tree_id = <tree-id>`` to make the target take publications of
+   that tree alone. Without it, a target that has followed no tree yet
+   takes the tree of the first publication the registry serves at the
+   reference. The key is also what lets you move the target to another
+   tree later, see `Move a target to another tree`_.
 
 #. If operations select on labels, write the target's labels to
    ``etc/shirudo/node.labels``, one ``<key>=<value>`` per line.
@@ -416,6 +427,56 @@ publication:
    Figure 2. One target going through a tree publication. Skipped
    operations stay skipped.
 
+Let a tree service name the tree
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With many groups of targets, one config image per tree is a lot of
+images. A tree service says which tree each target follows instead: an
+HTTPS service that answers the target's query with an assignment
+(:doc:`/reference/formats/tree-service`). In the config source directory, name the service and
+its certificate authority in ``etc/shirudo/bpm/upatch-tree.conf``:
+
+.. code-block:: text
+
+   endpoint = shirudo://<service-host>:<port>
+   ca_file = /etc/shirudo/tree-ca.pem
+
+and place the authority's PEM file at ``etc/shirudo/tree-ca.pem``. The
+file takes no ``reference`` and no ``tree_id``: the service names both.
+The target then asks the service at every sync and fetches the tree it
+is told from the registry, with the checks of a tree the config names.
+
+Move a target to another tree
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A target follows one tree at a time. To move it, activate a config whose
+``upatch-tree.conf`` names the other tree:
+
+#. In the config source directory, set ``endpoint`` and ``reference`` to
+   the other tree's repository and tag, and ``tree_id`` to its ID. The
+   ID is required: without it the target refuses the other tree and
+   keeps following its own.
+#. Build, sign and activate the config as in `Change the signed config`_.
+#. Wait for the next ``shirudo-bpm-tree-sync.timer`` run, or run
+   ``shirudo bpm tree sync`` on the target. The sync unloads what the
+   old tree loaded, measures the leave and applies the new tree as a
+   target that joins it does.
+#. Check ``shirudo status --json``: ``upatch_tree.tree_id`` names the
+   new tree and ``upatch_tree.leaving`` is ``null``.
+
+With a tree service, have the service assign the target the other tree
+instead, after you published to the other tree with
+``--accept-from <the-tree-it-leaves>``: a service's answer moves a
+target only to a tree that accepts the one it follows.
+
+A upatch both trees carry is unloaded and then loaded again, so the
+target runs without it for the length of one sync. The target does not
+start the move when it cannot join the other tree, and stays as it was.
+It can come back to a tree it left, at a publication that is not older
+than the one it left the tree at. In the backend, load the other tree
+with ``tree-ingest`` before the move, or the target reads
+``publication unknown``.
+
 Timers and locks
 ----------------
 
@@ -433,9 +494,8 @@ Timers and locks
      - ``bpm tree sync``
      - 60 s after boot, then every 60 s
 
-Both services run the host's ``shirudo`` unless you installed the
-runtime drop-ins (:ref:`unit-drop-ins`). An enforcing target refuses
-that binary, so without the drop-ins nothing is delivered.
+Both services invoke ``/run/shirudo/runtime/usr/bin/shirudo`` directly
+(:ref:`unit-drop-ins`).
 
 ``bpm install``, ``upgrade``, ``uninstall``, ``repo update`` and
 ``tree sync`` lock the verified state root on an enforcing target and wait for it

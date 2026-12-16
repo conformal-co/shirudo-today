@@ -127,17 +127,16 @@ The binary is `build/stock/shirudo`. Set up a target as in
 
 ## Keeping up with upstream
 
-The fork is the `main` branch, rebased onto upstream `main` (base:
-[`87ae310f`](https://github.com/shirudo-dev/shirudo/commit/87ae310f)).
-The changes are kept in a short series of self-contained commits
-(`git log upstream/main..main`) so they stay easy to review and
-rebase. Without `STOCK_KERNEL=1` the build is upstream's. Report
-fork-specific problems here, not upstream.
+This fork merges `main` from [shirudo-dev/shirudo](https://github.com/shirudo-dev/shirudo).
+With that repository configured as `upstream`, run `git fetch upstream main`
+and `git rev-list --count HEAD..upstream/main` to count upstream commits
+missing from your checkout. Run `git diff upstream/main...HEAD` to see
+the changes this fork carries.
 
 ---
 
-Upstream's README follows, unchanged except for the logo and its CI
-badges ("Project status"), removed.
+The following sections describe upstream shirudo. The build badges
+track the upstream project. The fork runs its own stock-kernel workflow.
 
 shirudo is a BPF-based security platform for Linux. After boot-time
 initialization, it restricts BPF program loads from userspace to signed
@@ -192,7 +191,7 @@ The operator and target may use different architectures. See
 - **TPM measurement.** Changes to the loaded upatch set extend a
   per-boot TPM register. `shirudo attest` returns evidence that
   operators can verify offline.
-- **Upatches** are small logically contained programs that engineers and
+- **upatches** are small logically contained programs that engineers and
   agents can read, generate and maintain. Commands take and produce
   structured data.
 - **Pull-based delivery.** Targets use one-shot commands to pull packages

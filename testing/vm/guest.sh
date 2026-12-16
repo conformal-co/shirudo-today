@@ -194,15 +194,13 @@ configure_bpm_tree()
 configure_map_export()
 {
 	local endpoint="${TEST_VM_MAP_EXPORT_ENDPOINT:-}"
-	local tenant_id="${TEST_VM_MAP_EXPORT_TENANT_ID:-}"
 	local insecure="${TEST_VM_MAP_EXPORT_INSECURE:-}"
 	local ca_file="${TEST_VM_MAP_EXPORT_CA:-}"
 
-	if [[ -z "$endpoint" && -z "$tenant_id" && -z "$insecure" &&
-	      -z "$ca_file" ]]; then
+	if [[ -z "$endpoint" && -z "$insecure" && -z "$ca_file" ]]; then
 		return 0
 	fi
-	[[ -n "$endpoint" && -n "$tenant_id" &&
+	[[ -n "$endpoint" &&
 	   ("$insecure" == "true" || "$insecure" == "false") ]] || {
 		log "invalid map-export bridge settings"
 		return 1
@@ -244,7 +242,6 @@ configure_map_export()
 	printf '%s\n' \
 		"map_export.otel_endpoint = $endpoint" \
 		"map_export.otel_insecure = $insecure" \
-		"map_export.tenant_id = $tenant_id" \
 		>/etc/shirudo/shirudo.conf
 }
 
@@ -499,6 +496,7 @@ TARGET_UNITS=(
 	shirudo-bpm-repo-update.timer
 	shirudo-bpm-tree-sync.service
 	shirudo-bpm-tree-sync.timer
+	shirudo-enroll.service
 )
 install -d /usr/lib/systemd/system
 for unit in "${TARGET_UNITS[@]}"; do
@@ -551,6 +549,23 @@ if [[ "${TEST_VM_SUITE:-}" == register ]]; then
 	exit 0
 fi
 
+if [[ "${TEST_VM_SUITE:-}" == signer-algorithm ]]; then
+	log "running the signer algorithm tests on a boot config that vouches for an RSA signer"
+	: >/mnt/shirudo-out/failed-tests
+	: >/mnt/shirudo-out/failed-suites
+	(
+		cd testing
+		. ./test-filter.sh
+		for t in functional/image/t5010-*.sh; do
+			test_matches "$t" || continue
+			SHIRUDO_TEST_SIGNER_ALGORITHM_VM=1 \
+				SHIRUDO_TEST_FAILURES_FILE=/mnt/shirudo-out/failed-tests \
+				sh "$t"
+		done
+	)
+	exit 0
+fi
+
 (cd "$BUNDLE/verity" && sha256sum -c manifest)
 if ! mountpoint -q /run/shirudo/runtime ||
    ! mountpoint -q /run/shirudo/config; then
@@ -559,26 +574,19 @@ if ! mountpoint -q /run/shirudo/runtime ||
 fi
 install -m 0755 "$BUNDLE/verity/shirudo-runtime" /usr/local/bin/shirudo-runtime
 SHIRUDO_BIN=/usr/local/bin/shirudo-runtime
+# The tests run the shipped services as a target ships them, with no
+# drop-in: one that starts any binary but the runtime image's would fail
+# its every run on an enforcing target, so stop on it here.
 for unit in "${TARGET_UNITS[@]}"; do
 	case "$unit" in *.service) ;; *) continue ;; esac
 	unit_file="/usr/lib/systemd/system/$unit"
-	exec_starts=$(sed -nE \
-		's#^ExecStart=(-?)[^[:space:]]*/shirudo([[:space:]]|$)#ExecStart=\1/usr/local/bin/shirudo-runtime\2#p' \
-		"$unit_file")
-	exec_count=$(awk '/^ExecStart=/ { count++ } END { print count + 0 }' \
-		"$unit_file")
-	replacement_count=$(printf '%s\n' "$exec_starts" |
-		awk '/^ExecStart=/ { count++ } END { print count + 0 }')
-	if [[ "$exec_count" -eq 0 || "$replacement_count" -ne "$exec_count" ]]; then
-		log "could not rewrite every ExecStart in $unit_file ($replacement_count/$exec_count)"
+	if ! grep -q '^ExecStart=' "$unit_file" ||
+	   grep '^ExecStart=' "$unit_file" |
+	   grep -vqE '^ExecStart=-?/run/shirudo/runtime/usr/bin/shirudo( |$)'; then
+		log "$unit_file does not start the runtime image's binary"
 		exit 1
 	fi
-	mkdir -p "/etc/systemd/system/$unit.d"
-	{
-		printf '[Service]\nExecStart=\n%s\n' "$exec_starts"
-	} >"/etc/systemd/system/$unit.d/runtime.conf"
 done
-systemctl daemon-reload
 "$SHIRUDO_BIN" init
 test -e /run/shirudo/bpffs/lsm_link
 if [[ "$VM_INITRD" == 1 ]]; then

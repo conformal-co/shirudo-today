@@ -224,7 +224,7 @@ static bool trusted_certs_present(void)
  * What init and every load need. The BPF LSM and the attach kinds are
  * not checked here: a load refuses only what its upatch uses.
  */
-void preflight_run(struct preflight_result *r)
+void preflight_run(struct preflight_result *r, int settings_err)
 {
 	struct preflight_check *c = r->checks;
 	int i;

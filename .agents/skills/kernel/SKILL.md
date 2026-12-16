@@ -1,14 +1,19 @@
 ---
 name: kernel
-description: "Changes the kernel shirudo is tested on: the carried patches under testing/kernel/patches and the pages that name them, the pinned bpf-next commit, building, publishing and staging the test kernel, the artifact pin in kernel-artifact.sh, vmlinux.h and BTF, and reading kernel source at the pin. Use before moving either pin, and when touching testing/kernel, a carried patch, the kernel configuration, or a check that reads the kernel's BTF."
+description: "Changes the kernels shirudo is tested on and deployed with: the carried patches under kernel/patches and the pages that name them, the pinned bpf-next commit, the test and production configurations, building, publishing and staging the test kernel, building the production kernel, the artifact pin in kernel-artifact.sh, vmlinux.h and BTF, and reading kernel source at the pin. Use before moving either pin, and when touching kernel/, a carried patch, the kernel configuration, or a check that reads the kernel's BTF."
 ---
 
 # Kernel
 
-The test kernel is bpf-next at the commit in
-`testing/kernel/bpf-next.commit` with every patch of
-`testing/kernel/patches/` applied, configured from the fragments beside
-them. The references:
+When changing a kernel or toolchain dependency source, check whether it
+is represented by a manifest that Dependabot supports. Add uncovered
+manifest directories to `.github/dependabot.yml`; for source pins that
+Dependabot cannot update, keep the update procedure here.
+
+The test kernel and the production kernel are bpf-next at the commit in
+`kernel/bpf-next.commit` with every patch of
+`kernel/patches/` applied, each configured from its own
+fragments beside them. The references:
 
 - `Documentation/internals/kernel-patches.rst`, each carried patch, what
   it changes, why shirudo needs it and what fails without it.
@@ -30,18 +35,23 @@ it lists every page and file that names a patch, a hook or the pin.
 
 | Input | Read by |
 |---|---|
-| `testing/kernel/bpf-next.commit` | `build-kernel.sh`; 40 hex digits, nothing else |
-| `testing/kernel/patches/*.patch` | `build-kernel.sh`, `git am --3way` in file name order, every run |
-| `testing/kernel/kernel-ci.conf`, `kernel-ci.<arch>.conf` | `build-kernel.sh`, merged over `allnoconfig` |
+| `kernel/bpf-next.commit` | `build-kernel.sh`; 40 hex digits, nothing else |
+| `kernel/patches/*.patch` | `build-kernel.sh`, `git am --3way` in file name order, every run |
+| `kernel/kernel-ci.conf`, `kernel-ci.<arch>.conf` | `build-kernel.sh`, the test kernel (`--profile ci`), merged over `allnoconfig` |
+| `kernel/kernel.conf`, `kernel.<arch>.conf`, `blacklist.conf` | `build-kernel.sh --profile full`, the production kernel, merged over the architecture's `defconfig`, the blacklist last |
 | `testing/vm/kernel-artifact.sh` | VM goals and CI: the published run, a SHA-256 per architecture |
 
-A pull request or push that changes `testing/kernel/`,
+A pull request or push that changes `kernel/`,
 `.github/scripts/build-test-kernel.sh` or
 `.github/workflows/build-kernel-packages.yml` makes the CI suite build
 x86-64 and arm64 and run its VM tests on that x86-64 build
 (`.github/scripts/select-test-kernel.sh`). Every other run downloads
 the artifact `kernel-artifact.sh` pins, so a change to the pin alone
-builds nothing.
+builds nothing. On a pull request the same change makes
+`.github/workflows/build-production-kernel.yml` check the production
+configuration for x86-64, arm64 and riscv64 (`--config-only`); the
+workflow builds the production packages only every night and on
+dispatch.
 
 ## Never on the host
 
@@ -84,7 +94,7 @@ pointer`), a body that says why, written to go upstream as the kernel's
 `NNNN-<subject>.patch`. The number sets the apply order and is the name
 the pages use ("carried patch 0024"): never renumber, leave the gap a
 dropped patch leaves, and give a patch the next number after the
-highest. `testing/kernel/patches/.gitattributes` keeps whitespace
+highest. `kernel/patches/.gitattributes` keeps whitespace
 verbatim; an editor that strips trailing blanks breaks context lines.
 Run the check at the end of [pages.md](pages.md) after any change to
 the set: every patch documented, every hook it adds used.
@@ -99,11 +109,13 @@ the set: every patch documented, every hook it adds used.
 
    ```sh
    git -C <wt> format-patch -1 --start-number <N> \
-   	--filename-max-length=128 -o <checkout>/testing/kernel/patches
+   	--filename-max-length=128 -o <checkout>/kernel/patches
    <wt>/scripts/checkpatch.pl --strict <patch>
    ```
-3. `testing/kernel/build-kernel.sh --config-only`: it applies every
-   patch to the pin as the build does and verifies the configuration.
+3. `kernel/build-kernel.sh --config-only`, and with
+   `--profile full` for each of `--arch x86-64`, `arm64` and `riscv64`:
+   it applies every patch to the pin as the build does and verifies the
+   configuration ([build.md](build.md)).
 4. Add the patch's summary row and section to `kernel-patches.rst` in
    the commit that adds the patch.
 5. Land it first, without the code that needs it, then publish and
@@ -123,7 +135,7 @@ the set: every patch documented, every hook it adds used.
 
 1. Take a full commit hash from bpf-next.
 2. In a kernel worktree at that commit, apply the series:
-   `git -C <wt> am --3way <checkout>/testing/kernel/patches/*.patch`.
+   `git -C <wt> am --3way <checkout>/kernel/patches/*.patch`.
    Resolve a patch that stops and `git am --continue`. A patch whose
    change the commit already has is upstream: `git am --skip` and drop
    it (below).
@@ -133,9 +145,10 @@ the set: every patch documented, every hook it adds used.
    byte, which keeps the review small. `build-kernel.sh` fetches only
    recent history (`--shallow-since`), so a three-way fallback there
    needs a patch written against a recent base.
-4. Write the hash to `testing/kernel/bpf-next.commit`.
-5. `testing/kernel/build-kernel.sh --config-only`. A `lint:` line names
-   a fragment symbol the tree no longer has; `CONFIG_<X> wanted <v> by
+4. Write the hash to `kernel/bpf-next.commit`.
+5. `kernel/build-kernel.sh --config-only`, and with
+   `--profile full` on all three architectures. A `lint:` line names a
+   fragment symbol the tree no longer has; `CONFIG_<X> wanted <v> by
    <fragment>, final .config has <w>` is an option whose dependencies
    went missing. Fix the fragment.
 6. Recheck "In bpf-next" for every patch at the commit, as the paragraph
@@ -191,8 +204,8 @@ and the BTF:
 testing/vm/kernel-artifact.sh download   # into build/kernel-ci-artifact/; the staged kernel stays
 testing/vm/kernel-artifact.sh run-id
 grep -E '^(commit|patches|fragments_sha256)=' build/kernel-ci-artifact/*/BUILD-INFO
-cat testing/kernel/bpf-next.commit; ls testing/kernel/patches
-cat testing/kernel/kernel-ci.conf testing/kernel/kernel-ci.<arch>.conf | sha256sum
+cat kernel/bpf-next.commit; ls kernel/patches
+cat kernel/kernel-ci.conf kernel/kernel-ci.<arch>.conf | sha256sum
 tr '\0' '\n' <"$(find build/kernel-ci-artifact -name 'vmlinux-*.btf')" | grep -x 'bpf_lsm_<hook>'
 ```
 
@@ -230,8 +243,9 @@ one for the VM, or changing how a build picks `vmlinux.h` and the BTF.
 The defaults:
 
 ```sh
-testing/kernel/build-kernel.sh --config-only   # patches and .config only
-testing/kernel/build-kernel.sh --llvm 20       # as CI builds, host arch
+kernel/build-kernel.sh --config-only   # patches and .config only
+kernel/build-kernel.sh --llvm 23       # as CI builds, host arch
+kernel/build-kernel.sh --profile full --arch riscv64 --config-only
 testing/vm/kernel-artifact.sh stage build/test-kernel/pkgs/<arch>/<release>-<stamp>
 ```
 
@@ -249,22 +263,26 @@ distribution's tree or memory. Keep the tree's own checkout as it is
 and add a worktree:
 
 ```sh
-pin=$(cat testing/kernel/bpf-next.commit)
+pin=$(cat kernel/bpf-next.commit)
 git -C <kernel-tree> fetch https://git.kernel.org/pub/scm/linux/kernel/git/bpf/bpf-next.git "$pin"
 git -C <kernel-tree> worktree add --detach <wt> "$pin"
-git -C <wt> am --3way <checkout>/testing/kernel/patches/*.patch
+git -C <wt> am --3way <checkout>/kernel/patches/*.patch
 ```
 
 After a build by hand, `build/test-kernel/src/` is that tree; read it,
 do not edit it. Name the commit with every file and function a finding
 cites.
 
-## Production kernels
+## Production kernel
 
-The tree builds only test kernels: `kernel-ci.conf` calls its profile
-small and non-deployable. A production kernel needs the same changes,
-and `system-requirements.rst` says the `shirudo-dev/kernel` repository
-builds its artifacts; nothing here builds, pins or checks them. Tell the
-user when a change to the patches has to reach those kernels too;
-`Documentation/operate/plan/hardening.rst` lists the options a
-production kernel takes beyond the requirements.
+`kernel-ci.conf` is a small, non-deployable profile for the VMs. The
+production kernel is the hardened profile of the same pin and patches,
+`build-kernel.sh --profile full`, for x86-64, arm64 and riscv64. Read
+[production.md](production.md) before changing `kernel.conf`, an
+architecture file or `blacklist.conf`: it gives the rules every option
+and blacklist entry follows and the decisions that are fixed.
+`.github/workflows/build-production-kernel.yml` builds the packages every
+night on `main` and on dispatch, as the `kernel-packages-<arch>-full`
+artifacts the AWS images of `infra/aws/packer` install. Nothing pins or
+publishes them as a release. `Documentation/operate/plan/hardening.rst`
+lists the options a production kernel takes beyond the requirements.

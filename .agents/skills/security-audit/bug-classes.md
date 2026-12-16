@@ -26,7 +26,7 @@ Contents:
 
 Hunt each class in both halves, the BPF programs and the userspace C,
 and with the kernel source open: a checkout of the kernel the test VM
-boots, which `testing/kernel/build-kernel.sh` builds with the carried
+boots, which `kernel/build-kernel.sh` builds with the carried
 patch set. Neither half can be judged without it. For a hook,
 read the callers of `security_<hook>()`, what each does with the return
 value and what it holds while it calls; for a helper or kfunc, what it
@@ -40,7 +40,7 @@ of that tree, as one about a guard does.
 classes below (`openssl_ret`, `errno_clobber`, `alloc_unchecked`,
 `fd_leak`, `double_close`, `use_after_free`, `read_unterminated`,
 `file_as_string`, `name_after_fd`, the `bpf_` rules): a clean
-`check-coccinelle.sh` says those shapes are absent, not the class.
+`make coccinelle` says those shapes are absent, not the class.
 
 - **Parse before verify.** Anything read before its signature or digest
   is checked (`upatch info`, `bpm info`, manifests, indexes, the
@@ -172,7 +172,7 @@ classes below (`openssl_ret`, `errno_clobber`, `alloc_unchecked`,
   line, `status` output, an error message or an export.
 - **Environment and exec.** The target runs no subprocess. Look for
   variables, search paths and libraries a process with runtime authority
-  takes from root (U3, U7), and at what else an exec keeps for it: open
+  takes from root (U3), and at what else an exec keeps for it: open
   descriptors, the working and root directory, resource limits, signal
   state, namespaces.
 - **Linked code.** The target links OpenSSL, libcurl, tpm2-tss, libelf,

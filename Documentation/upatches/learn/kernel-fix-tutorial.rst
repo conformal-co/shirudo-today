@@ -183,7 +183,7 @@ The test VM enrolled the certificate of the key in
 
    operator$ shirudo build cve-2026-63984-rpl.bpf.c --vmlinux vmlinux.h \
        --keys-dir <keys-dir> -o cve-2026-63984-rpl.upatch
-   wrote cve-2026-63984-rpl.upatch (insns=1376 sig=4853 data=3480 sections=2 maps=2 progs=1 decoders=0 name=cve-2026-63984-rpl)
+   build: wrote cve-2026-63984-rpl.upatch, upatch cve-2026-63984-rpl, 1 program, 2 maps, 0 decoders, 1376 loader instructions
 
 ``<keys-dir>`` is that directory. ``shirudo build`` compiled the source, generated the
 signed loader around the object, signed it with ML-DSA-87 and named the
@@ -198,18 +198,20 @@ Read the artifact back before it leaves the operator host:
 .. code-block:: console
 
    operator$ shirudo upatch info cve-2026-63984-rpl.upatch
-   File:                  cve-2026-63984-rpl.upatch
+   Path:                  cve-2026-63984-rpl.upatch
    Name:                  cve-2026-63984-rpl
-   Type:                  LOAD
+   Type:                  load
    Payload type:          bpf
-   Version:               1
+   Format version:        1
    Payload sha256:        f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711
    File size:             10069 bytes
 
    Loader:
-     Instructions:          off=360 len=1376
-     Log buffer size:       1048576
-     Data:                  off=6589 len=3480
+     Instructions offset:   360
+     Instructions length:   1376 bytes
+     Log buffer size:       1048576 bytes
+     Data offset:           6589
+     Data length:           3480 bytes
 
    Signature:
      Offset:                1736
@@ -218,10 +220,11 @@ Read the artifact back before it leaves the operator host:
    Signed sections:
      Name:                  cve-2026-63984-rpl
      Attach metadata:       176 bytes
-     Unload payload:        (none)
+     Java agent jar:        none
+     Unload payload:        none
 
-   Decoders:
-     (none)
+   Decoders (0):
+     none
 
 ``Payload sha256`` is the SHA-256 of the signed loader and its data. The
 signed sections hold the name and the attach metadata, one program entry
@@ -235,7 +238,7 @@ Build the unload directive next, bound to that digest:
    operator$ shirudo build --unload cve-2026-63984-rpl \
        --payload-sha256 "$(shirudo upatch info --json cve-2026-63984-rpl.upatch | jq -r .payload_sha256)" \
        --keys-dir <keys-dir> -o cve-2026-63984-rpl.unload.upatch
-   wrote cve-2026-63984-rpl.unload.upatch (insns=1320 sig=4853 data=2808 sections=2 maps=1 progs=1 decoders=0 name=cve-2026-63984-rpl UNLOAD)
+   build: wrote cve-2026-63984-rpl.unload.upatch, unload directive of cve-2026-63984-rpl, 1 program, 1 map, 0 decoders, 1320 loader instructions
 
 The directive removes only a loaded upatch with exactly this payload.
 
@@ -257,13 +260,13 @@ runtime image. Load the upatch and print the report:
    target# shirudo-runtime upatch load --report=- \
        /mnt/shirudo-src/build/rpl-shield/cve-2026-63984-rpl.upatch
    upatch load: signed loader accepted, keyring 531121468, 172 instructions
-   upatch load: loader ran, 2 maps and 1 programs
+   upatch load: loader ran, 2 maps and 1 program
    upatch load: program 0 (fentry) pinned at /run/shirudo/bpffs/upatches/cve-2026-63984-rpl/link
    upatch load: map 0 (hits) pinned at /run/shirudo/bpffs/upatches/cve-2026-63984-rpl/maps/hits
    upatch load: map 1 (activity) pinned at /run/shirudo/bpffs/upatches/cve-2026-63984-rpl/maps/activity
-   upatch load: cve-2026-63984-rpl loaded, 1 programs, keyring 531121468
+   upatch load: cve-2026-63984-rpl loaded, 1 program, keyring 531121468
    upatch load: cve-2026-63984-rpl measured, register 3380b0e2d22c066ecba561c182869b1366e5706f73fc3a657b907394953cfbfc
-   {"schema":1,"result":"ok","op":"upatch_load","phase":"done","errno":null,"errno_name":null,"category":"ok","message":"","verifier_log":"","loader_return":0,"upatch":{"path":"/mnt/shirudo-src/build/rpl-shield/cve-2026-63984-rpl.upatch","name":"cve-2026-63984-rpl","payload_sha256":"f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711"},"kernel":{"release":"7.3.0-bpf-next+"},"tpm":{"nv_index":"0x01818E00","chain_after":"3380b0e2d22c066ecba561c182869b1366e5706f73fc3a657b907394953cfbfc"}}
+   {"schema":1,"result":"ok","op":"upatch_load","phase":"done","errno":null,"errno_name":null,"category":"ok","message":null,"verifier_log":null,"loader_return":0,"upatch":{"path":"/mnt/shirudo-src/build/rpl-shield/cve-2026-63984-rpl.upatch","name":"cve-2026-63984-rpl","payload_sha256":"f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711"},"kernel":{"release":"7.3.0-bpf-next+"},"tpm":{"nv_index":"0x01818E00","chain_after":"3380b0e2d22c066ecba561c182869b1366e5706f73fc3a657b907394953cfbfc"}}
 
 The log lines go to standard error and the JSON report to standard
 output. The report has ``"result":"ok"``, phase ``done`` and category
@@ -277,16 +280,25 @@ Check where the kernel attached it and read the counters:
 
 .. code-block:: console
 
-   target# shirudo-runtime upatch get cve-2026-63984-rpl
+   target# shirudo-runtime upatch get cve-2026-63984-rpl --source
    Name:                  cve-2026-63984-rpl
    Location:              fentry/ipv6_rpl_srh_decompress
    Program ID:            77
-   Loaded at:             <time>  (12s ago)
-   Payload sha256:        f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711  (signature-bound)
-   Maps:                  activity, hits
+   Loaded at:             <time>
+   Age:                   12s
+   Payload sha256:        f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711
+   Missed runs:           0
 
-   Source (kernel BTF line_info):
+   Programs (1):
+     LOCATION                        PROGRAM ID  MISSED
+     fentry/ipv6_rpl_srh_decompress  77          0
 
+   Maps (2):
+     NAME                      TYPE          MAX ENTRIES  ENTRIES
+     activity                  percpu_array  1            1
+     hits                      percpu_array  1            1
+
+   Source:
      <checkout>/build/rpl-shield/cve-2026-63984-rpl.bpf.c:
           29: __u32 zero = 0;
           30: __u64 *count = bpf_map_lookup_elem(map, &zero);
@@ -295,30 +307,28 @@ Check where the kernel attached it and read the counters:
           37: int BPF_PROG(cve_2026_63984_rpl, struct ipv6_rpl_sr_hdr *outhdr,
           42: if ((__u32)n + 1 > 127)
 
-   == Map: activity ==
-   ...
-
 ``<time>`` is the time of the load and ``<checkout>`` the path of your
 checkout on the host, where the compiler saw the source. ``upatch get``
-shows the attach site, ``fentry/ipv6_rpl_srh_decompress``, the source
-lines the kernel holds for the program, and the maps with their contents.
+shows the attach site, ``fentry/ipv6_rpl_srh_decompress``, the maps, and
+with ``--source`` the source lines the kernel holds for the program.
 Read one map:
 
 .. code-block:: console
 
    target# shirudo-runtime upatch map cve-2026-63984-rpl hits
-   Name:                  cve-2026-63984-rpl
+   upatch:                cve-2026-63984-rpl
    Map:                   hits
-   Type:                  percpu_array (64 CPUs)
+   Type:                  percpu_array
+   CPUs:                  64
    Max entries:           1
-   Entries:               1 of 1
+   Entries read:          1
+   Truncated:             no
    Key type:              unsigned int (4 B)
    Value type:            unsigned long long (8 B)
 
-   Contents:
-     key=0: sum=0
-       cpu0=0        cpu1=0        cpu2=0        cpu3=0
-   ...
+   Contents (1):
+     Key:                   0
+     Sum:                   0
 
 Both counters stay at zero until the kernel processes an RPL routing
 header, which needs ``rpl_seg_enabled`` set and a crafted packet. On a
@@ -339,7 +349,7 @@ Apply the unload directive:
    upatch unload: cve-2026-63984-rpl carries the directive's payload
    upatch unload: cve-2026-63984-rpl measured, register 3b96bfbac667807c99332a8d2ba9d2a7b5eb74db42aba18eea452bef9a7d0c6b
    upatch unload: cve-2026-63984-rpl detached and unpinned
-   {"schema":1,"result":"ok","op":"upatch_unload","phase":"done","errno":null,"errno_name":null,"category":"ok","message":"","verifier_log":"","loader_return":0,"upatch":{"path":"/mnt/shirudo-src/build/rpl-shield/cve-2026-63984-rpl.unload.upatch","name":"cve-2026-63984-rpl","payload_sha256":"f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711"},"kernel":{"release":"7.3.0-bpf-next+"},"tpm":{"nv_index":"0x01818E00","chain_after":"3b96bfbac667807c99332a8d2ba9d2a7b5eb74db42aba18eea452bef9a7d0c6b"}}
+   {"schema":1,"result":"ok","op":"upatch_unload","phase":"done","errno":null,"errno_name":null,"category":"ok","message":null,"verifier_log":null,"loader_return":0,"upatch":{"path":"/mnt/shirudo-src/build/rpl-shield/cve-2026-63984-rpl.unload.upatch","name":"cve-2026-63984-rpl","payload_sha256":"f3e2894d7c20d90e759b9d716849fc2acf01ff5de2ad8565b1e0f0320ef9e711"},"kernel":{"release":"7.3.0-bpf-next+"},"tpm":{"nv_index":"0x01818E00","chain_after":"3b96bfbac667807c99332a8d2ba9d2a7b5eb74db42aba18eea452bef9a7d0c6b"}}
 
 The report again shows category ``ok``. The kernel verified the
 directive's signature, shirudo matched its digest against the pinned
@@ -384,12 +394,9 @@ Build the package:
 
    operator$ shirudo bpm build --version 1.0.0 --vmlinux vmlinux.h \
        --keys-dir <keys-dir>
-   wrote /tmp/shirudo-bpm-build.<random>/0.upatch (insns=1376 sig=4853 data=3480 sections=2 maps=2 progs=1 decoders=0 name=cve-2026-63984-rpl)
-   wrote /tmp/shirudo-bpm-build.<random>/0.unload.upatch (insns=1320 sig=4853 data=2808 sections=2 maps=1 progs=1 decoders=0 name=cve-2026-63984-rpl UNLOAD)
    <checkout>/build/rpl-shield/rpl-shield-1.0.0.bee
 
-``<random>`` is the suffix of a temporary directory and ``<checkout>`` the
-path of your checkout. ``bpm build`` compiled and signed the upatch again,
+``<checkout>`` is the path of your checkout. ``bpm build`` compiled and signed the upatch again,
 generated its unload directive from the new payload digest, and wrote
 ``rpl-shield-1.0.0.bee``. Built from the same source, headers and
 directory, the packaged upatch has the same payload digest as the one you

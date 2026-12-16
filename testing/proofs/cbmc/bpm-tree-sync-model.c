@@ -10,8 +10,9 @@
  * write the model names, or fail. For every state, pending record, tree
  * eventlog replay and record of the pending operation this boot, every
  * publication of LEN operations that tree_parse() lets through, at any base,
- * with NSEG 2 a sealed segment of LEN operations the registry serves by its
- * digest too, every selector answer and every failure, sync makes the
+ * that accepts nodes from up to two trees or holds a count no publication
+ * may, with NSEG 2 a sealed segment of LEN operations the registry serves
+ * by its digest too, every selector answer and every failure, sync makes the
  * model's writes in the model's order, nothing after a failure or a
  * refusal, all of them when nothing fails, and refuses exactly what the
  * model refuses. Strings are of one byte, as sync only compares them;
@@ -21,7 +22,17 @@
  * prefix checks and run() run, with its walk and loop. An outcome line
  * carries more here than in the Lean model: its code, 1 or 3 by what the
  * install or the pins say, and the history root, a fold the sync starts
- * from the root its record holds at the cursor.
+ * from the root its record holds at the cursor. And run() refuses a
+ * publication of another tree than the subscription names and one from
+ * before the node left its tree, wherever its cursor is, both before any
+ * write, which the Lean run leaves out. checked() also holds
+ * a publication to the list of trees it accepts nodes from, which Checked
+ * leaves out.
+ *
+ * A join through a snapshot is left out: a node without a state gets
+ * publications that name none, and no state records a join, so sync
+ * joins by its walk and the stubs of the snapshot's fetch and of the
+ * outcomes' first line are never reached.
  */
 
 /* As proof.h, before the system headers can include <ctype.h>. */
@@ -132,6 +143,8 @@ static bool failed, refused;
 
 /* What the node holds, what the registry serves and what the checks say. */
 static bool have_state, have_pending, measured;
+static bool status_written;
+static __s64 status_due;
 static struct tree_state disk_state;
 static struct tree_pending disk_pending;
 static int replay_kind;		/* 0 -ENOENT, 1 -EINVAL, 2 a root */
@@ -146,6 +159,9 @@ static struct tree_operation tag_ops[SEG_OPS];
 #if NSEG == 2
 static struct tree_operation sealed_ops[SEG_OPS];
 #endif
+/* The trees a publication of the harness accepts nodes from, at most. */
+#define ACCEPTS_MAX	2
+
 static struct tree_publication fetched, sealed;
 static char fetched_manifest[2], sealed_manifest[2];
 static int fetches;
@@ -266,46 +282,36 @@ bool image_config_active(void)
 	return true;
 }
 
-int image_open(enum image_path which, int flags)
-{
-	return 3;
-}
-
-static FILE conf_file;
-
-FILE *fdopen(int fd, const char *mode)
-{
-	return &conf_file;
-}
-
-int fclose(FILE *f)
-{
-	return 0;
-}
-
-static char conf_line[2] = "x";
-
-int read_text_line(FILE *f, char **line, size_t *cap, size_t max)
-{
-	static int calls;
-
-	if (calls++)
-		return 0;
-	*line = conf_line;
-	return 1;
-}
-
-void libc_free(void *p)
-{
-}
-
 void *xcalloc(size_t nmemb, size_t size)
 {
 	static struct trusted_set trusted;
+	static struct tree_left left;
 
-	__CPROVER_assert(nmemb == 1 && size == sizeof(trusted),
-			 "only the active signing set is allocated");
-	return fail_here() ? NULL : &trusted;
+	__CPROVER_assert(nmemb == 1 && (size == sizeof(trusted) ||
+					size == sizeof(left)),
+			 "only the active signing set and the record of the "
+			 "trees the node left are allocated");
+	if (fail_here())
+		return NULL;
+	return size == sizeof(trusted) ? (void *)&trusted : (void *)&left;
+}
+
+/*
+ * The record of the trees the node left, which every sync holds the
+ * fetched publication against: it refuses it, or not.
+ */
+static bool left_refuses;
+
+int tree_left_read(struct tree_left *out)
+{
+	out->n = 0;
+	return fail_here() ? -EIO : 0;
+}
+
+int tree_left_allows(const struct tree_left *left,
+		     const struct tree_publication *pub)
+{
+	return left_refuses ? -ERANGE : 0;
 }
 
 int image_config_root_fd(void)
@@ -327,16 +333,6 @@ int keys_check_image_set(const struct trusted_set *trusted)
 
 void xfree(void *p, size_t size)
 {
-}
-
-int bpm_parse_tree_line(char *line, char *endpoint, size_t endpoint_sz,
-			char *reference, size_t reference_sz)
-{
-	endpoint[0] = 'e';
-	endpoint[1] = '\0';
-	reference[0] = 'r';
-	reference[1] = '\0';
-	return 0;
 }
 
 int tree_state_read(struct tree_state *out)
@@ -531,6 +527,11 @@ int tree_state_write(const struct tree_state *s)
 
 	if (fail_here())
 		return -EIO;
+	if (status_due && s->last_seq == status_due) {
+		__CPROVER_assert(status_written,
+				 "the status is updated before the cursor commits");
+		status_due = 0;
+	}
 	hex_decode(s->projection_root, w.d, 32);
 	copy_short(w.manifest, s->manifest_digest);
 	copy_short(w.tree_id, s->tree_id);
@@ -538,6 +539,29 @@ int tree_state_write(const struct tree_state *s)
 	w.base_seq = s->segment_base_seq;
 	record(&w);
 	return 0;
+}
+
+int bpm_tree_fetch_snapshot(struct bpm_oci_client *c, const char *repository,
+			    const struct tree_publication *pub,
+			    struct tree_publication *snap)
+{
+	__CPROVER_assert(false, "no node of the model joins by a snapshot");
+	return -ENOENT;
+}
+
+int bpm_tree_fetch_snapshot_named(struct bpm_oci_client *c,
+				  const char *repository, const char *named,
+				  struct tree_publication *snap)
+{
+	__CPROVER_assert(false, "no node of the model joins by a snapshot");
+	return -ENOENT;
+}
+
+int tree_outcomes_join(__s64 seq, const __u8 projection_root[32],
+		       const __u8 history_root[32])
+{
+	__CPROVER_assert(false, "no node of the model joins by a snapshot");
+	return -EIO;
 }
 
 int tree_outcomes_resume(__s64 last_seq, __u8 history_root[32])
@@ -583,6 +607,10 @@ int tree_outcome_append(__s64 seq, enum tree_outcome outcome,
 
 	if (fail_here())
 		return -EIO;
+	if (outcome != TREE_OUTCOME_UNMATCHED) {
+		status_due = seq;
+		status_written = false;
+	}
 	memcpy(w.d, projection_root, 32);
 	memcpy(w.h, history_root, 32);
 	record(&w);
@@ -618,6 +646,8 @@ int unlink(const char *path)
 
 	if (!strcmp(path, BPM_TREE_PENDING_PATH))
 		record(&w);
+	else if (status_due)
+		status_written = true;
 	return 0;
 }
 
@@ -648,6 +678,34 @@ bool chain_bound(void)
 int access(const char *path, int mode)
 {
 	return 0;
+}
+
+/*
+ * The cache holds every artifact as it was fetched, under the one layer
+ * digest the operations name: the model leaves the artifact out.
+ */
+int read_file(const char *path, size_t max, void *out, size_t *len)
+{
+	static __u8 blob[2];
+
+	*(__u8 **)out = blob;
+	*len = 1;
+	return 0;
+}
+
+int bpm_sha256_hex(const void *data, size_t len, char *hex, size_t hex_sz)
+{
+	hex[0] = 'a';
+	hex[1] = '\0';
+	return 0;
+}
+
+/* The cache holds every artifact, so tree_artifact_fetch() is not reached. */
+int bpm_oci_url(const struct bpm_oci_client *c, const char *repo,
+		const char *kind, const char *ref, char *out, size_t sz)
+{
+	__CPROVER_assert(false, "sync fetches no artifact the cache holds");
+	return -EIO;
 }
 
 /* Every string this harness has is of one byte at most. */
@@ -803,6 +861,12 @@ void json_kv_null(struct json_emit *e, const char *key)
 {
 }
 
+/* A dry run alone reports a leave, and stops before the sync of a tree. */
+void tree_leaving_emit(struct json_emit *e, const struct tree_leaving *l)
+{
+	__CPROVER_assert(false, "a sync of a tree reports no leave");
+}
+
 bool upatch_name_valid(const char *name)
 {
 	return true;
@@ -816,7 +880,11 @@ int seal_mkdir_p(const char *path, mode_t mode)
 int seal_write_file(const char *path, const void *data, size_t len,
 		    mode_t mode)
 {
-	return fail_here() ? -EIO : 0;
+	if (fail_here())
+		return -EIO;
+	if (status_due)
+		status_written = true;
+	return 0;
 }
 
 int printf(const char *fmt, ...)
@@ -836,6 +904,11 @@ void pr_warn(const char *fmt, ...)
 char *strerror(int err)
 {
 	return "e";
+}
+
+const char *strerrorname_np(int err)
+{
+	return "E";
 }
 
 /* The model. */
@@ -952,20 +1025,46 @@ static bool same_write(const struct write *a, int k, int j)
 }
 
 /*
+ * tree_accepts_valid(): as many trees as a publication may hold, each
+ * another tree than its own and named once. Which names are tree IDs is
+ * the stub's answer, and a name it refuses counts as a failure.
+ */
+static bool accepts_pub(const struct tree_publication *p)
+{
+	if (p->n_accepts < 0 || p->n_accepts > TREE_MAX_ACCEPTS)
+		return false;
+	for (int i = 0; i < p->n_accepts; i++) {
+		if (p->accepts[i][0] == p->tree_id[0])
+			return false;
+		for (int j = 0; j < i; j++) {
+			if (p->accepts[i][0] == p->accepts[j][0])
+				return false;
+		}
+	}
+	return true;
+}
+
+/*
  * Checked: the numbers of tree_publication_check() and the base keys,
- * present past base 0 and absent at it. Their form is the decode stubs',
- * which accept any; the generation tree_parse() keeps from 0.
+ * present past base 0 and absent at it, the snapshot it names, only past
+ * base 0 and with a count within the limit, and the trees it accepts
+ * nodes from. Their form is the decode stubs', which accept any; the generation
+ * tree_parse() keeps from 0.
  */
 static bool checked_pub(const struct tree_publication *p)
 {
 	int n = p->n_operations;
 
-	if (p->generation < 0 || p->base_seq < 0)
+	if (p->generation < 0 || p->base_seq < 0 || !accepts_pub(p))
 		return false;
 	if (!p->base_seq && (p->segment_manifest_digest[0] ||
 			     p->history_root[0]))
 		return false;
 	if (p->base_seq && !n)
+		return false;
+	if (!p->snapshot_manifest_digest[0] ? p->snapshot_operations != 0 :
+	    !p->base_seq || p->snapshot_operations < 0 ||
+	    p->snapshot_operations > TREE_MAX_LIVE_OPS)
 		return false;
 	if (n && (p->operations[0].seq != p->base_seq + 1 ||
 		  p->head_seq != p->operations[n - 1].seq))
@@ -1170,6 +1269,12 @@ static void loop(struct mstate *st, const struct tree_publication *p)
 	}
 }
 
+/* The subscription sync is given: it names a tree, or none. */
+static struct bpm_tree_config subscription = {
+	.endpoint = "e",
+	.reference = "r",
+};
+
 static bool run(void)
 {
 	const struct tree_publication *walk[NSEG + 1];
@@ -1196,7 +1301,10 @@ static bool run(void)
 	else
 		memset(st.hist, 0, 32);
 	if (!checked() ||
-	    follows_pub(&fetched, fetched_manifest, have ? &st : NULL) < 0)
+	    (subscription.tree_id[0] &&
+	     subscription.tree_id[0] != fetched.tree_id[0]) ||
+	    follows_pub(&fetched, fetched_manifest, have ? &st : NULL) < 0 ||
+	    left_refuses)
 		return false;
 	want_write(W_TRUNCATE, 0, st.last_seq, NULL, NULL);
 	/* Back to the segment the cursor lies in. */
@@ -1261,14 +1369,23 @@ static void any_name(char *s, bool may_be_empty)
 static void any_one(struct tree_publication *out, int first, char *manifest)
 {
 	struct tree_publication pub;
+	int accepts;
 
 	pub.operations = op_at(first);
 	pub.operations_capacity = 0;
 	pub.n_operations = LEN;
 	any_name(pub.tree_id, false);
+	/* None, one or two trees, or a count on either side of the limits. */
+	__CPROVER_assume(accepts >= -1 && (accepts <= ACCEPTS_MAX ||
+					   accepts == TREE_MAX_ACCEPTS + 1));
+	pub.n_accepts = accepts;
+	for (int i = 0; i < ACCEPTS_MAX; i++)
+		any_name(pub.accepts[i], false);
 	any_name(pub.parent_manifest_digest, true);
 	any_name(pub.segment_manifest_digest, true);
 	any_name(pub.history_root, true);
+	any_name(pub.snapshot_manifest_digest, true);
+	__CPROVER_assume(have_state || !pub.snapshot_manifest_digest[0]);
 	__CPROVER_assume(pub.generation >= 0 && pub.generation != INT64_MAX &&
 			 pub.base_seq >= 0 && pub.head_seq >= pub.base_seq &&
 			 pub.head_seq != INT64_MAX);
@@ -1372,10 +1489,11 @@ static void any_replay_root(void)
 void harness(void)
 {
 	__u32 first_failure;
-	bool accepted;
+	bool accepted, refuses;
 	int ret;
 
 	fail_at = first_failure;
+	left_refuses = refuses;
 	any_node();
 #ifdef TREE_SYNC_APPLICATION_ONLY
 	__CPROVER_assume(!have_pending);
@@ -1384,8 +1502,9 @@ void harness(void)
 #endif
 	any_publication();
 	any_replay_root();
+	any_name(subscription.tree_id, true);
 	accepted = run();
-	ret = cmd_bpm_tree_sync(false, NULL);
+	ret = cmd_bpm_tree_sync(&subscription, false, NULL);
 	__CPROVER_assert(failed || n_got == n_want,
 			 "all of them when nothing fails");
 	__CPROVER_assert(failed || (ret == 0) == accepted,

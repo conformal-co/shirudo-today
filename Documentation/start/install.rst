@@ -128,11 +128,15 @@ Install the operator package
    .. code-block:: console
 
       operator$ shirudo build --help
+      usage: shirudo build <input.bpf.c|.bpf.o|.jar> [-o <path>] [options]
       ...
-      SHIRUDO_BUILD, /usr/libexec/shirudo/shirudo-build, then shirudo-build on PATH.
+      options:
+        -o, --output <path>          where to write the upatch instead of beside the input, or
       ...
 
-   The second path is where the package installed the helper.
+   The helper prints its options. Where ``shirudo`` finds no helper,
+   it prints the usage and the places it looked instead, the second of
+   them where the package installs it.
 
 Install the target package
 --------------------------
@@ -150,6 +154,7 @@ Install the target package
       shirudo: shirudo-xdp-reconcile.timer enabled for the next boot
       shirudo: shirudo-bpm-repo-update.timer enabled for the next boot
       shirudo: shirudo-bpm-tree-sync.timer enabled for the next boot
+      shirudo: shirudo-enroll.service enabled for the next boot
 
    On an RPM distribution, run
    ``dnf install ./shirudo-target-<version>-<release>.<arch>.rpm``. The RPM
@@ -249,11 +254,8 @@ enforces once it boots through the shirudo initrd with everything that
   configuration that names them.
 - An initrd built with ``shirudo-gen-initrd``, booted from an
   authenticated unified kernel image.
-- A drop-in that makes ``shirudo.service`` run the binary on the runtime
-  image instead of ``/usr/bin/shirudo``, which ``shirudo-gen-runtime``
-  writes. On a protected target shirudo runs only from the runtime image,
-  so the timer services need the same change to work. The generator does
-  not write drop-ins for them.
+- The shipped root-filesystem units, which start
+  ``/run/shirudo/runtime/usr/bin/shirudo`` and need no drop-in.
 
 :doc:`/operate/deploy/boot-integration` sets these up. After the reboot,
 ``shirudo status`` on the target shows ``Status: ok`` with every

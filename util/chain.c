@@ -115,7 +115,7 @@ int chain_init_event(const __u8 cert_sha[32],
 const char *chain_upatch_tag(__u32 type, bool load)
 {
 	switch (type) {
-	case UPATCH_TYPE_BPF:
+	case UPATCH_TYPE_SIGNED_BPF:
 		return load ? "shirudo-upatch" : "shirudo-unload";
 	case UPATCH_TYPE_JAVA:
 		return load ? "shirudo-java" : "shirudo-java-unload";
@@ -158,6 +158,22 @@ int chain_tree_event(__s64 seq, const __u8 operation_digest[32],
 		buf[taglen + i] = (__u8)(s >> (56 - 8 * i));
 	memcpy(buf + taglen + 8, operation_digest, 32);
 	return sha256_buffer(buf, taglen + 40, event);
+}
+
+int chain_tree_leave_event(const char *tree_id, __s64 last_seq,
+			   const __u8 projection_root[32], __u8 event[32])
+{
+	__u8 buf[sizeof("shirudo-tree-leave") + 8 + 32 + CHAIN_TREE_ID_MAX];
+	size_t taglen = sizeof("shirudo-tree-leave"), i;
+	size_t idlen = strnlen(tree_id, CHAIN_TREE_ID_MAX);
+	__u64 s = (__u64)last_seq;
+
+	memcpy(buf, "shirudo-tree-leave", taglen);
+	for (i = 0; i < 8; i++)
+		buf[taglen + i] = (__u8)(s >> (56 - 8 * i));
+	memcpy(buf + taglen + 8, projection_root, 32);
+	memcpy(buf + taglen + 40, tree_id, idlen);
+	return sha256_buffer(buf, taglen + 40 + idlen, event);
 }
 
 int chain_fold(__u8 chain[32], const __u8 event[32])
@@ -337,6 +353,7 @@ int chain_init(const __u8 event[32],
 {
 	__u8 unwritten[TPM_NAME_LEN], written[TPM_NAME_LEN];
 	__u8 branch_written[32], branch_init[32], policy[32];
+	__u8 pcrs[TPM_PCR_COUNT][TPM_DIGEST_LEN] = {};
 	struct eventlog_init rec;
 	struct tpm_nv_info nv;
 	struct tpm *tpm = NULL;
@@ -424,12 +441,12 @@ int chain_init(const __u8 event[32],
 		pr_warn("tpm: register 0x%08x written this boot without a "
 			"record; rebinding it", NV_INDEX);
 
-	ret = tpm_pcr_read(tpm, CHAIN_PCR, info->pcr_before);
-	if (!ret)
-		ret = tpm_pcr_read(tpm, CHAIN_PHASE_PCR,
-				   info->phase_before);
+	ret = tpm_pcr_read_mask(tpm, CHAIN_PCR_MASK, pcrs);
 	if (ret)
 		goto out;
+	memcpy(info->pcr_before, pcrs[CHAIN_PCR], TPM_DIGEST_LEN);
+	memcpy(info->phase_before, pcrs[CHAIN_PHASE_PCR],
+	       TPM_DIGEST_LEN);
 	info->initrd = in_initrd();
 	ret = register_writer(tpm, info->writer_public);
 	if (ret)

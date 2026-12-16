@@ -41,8 +41,8 @@ kernel keyrings, the private bpffs and the TPM register that ``shirudo
 init`` set up this boot.
 
 The operator commands, ``shirudo build``, ``shirudo bpm build``,
-``shirudo bpm push``, ``shirudo bpm tree append``, ``shirudo bpm tree
-show``, ``shirudo bpm config update``, ``shirudo image build``,
+``shirudo bpm push``, ``shirudo bpm tree create``, ``shirudo bpm tree
+append``, ``shirudo bpm tree show``, ``shirudo bpm config update``, ``shirudo image build``,
 ``shirudo image verify`` and ``shirudo keys vouch``, execute the separate
 ``shirudo-build`` helper. Only that helper
 links the CMS signer (:src:`util/sign.c`) and the package builder and
@@ -137,8 +137,8 @@ the root file system.
 
 The systemd units run the commands. ``shirudo-initrd.service`` runs
 ``shirudo init`` in the initrd. ``shirudo.service`` runs it again in the
-root file system through a drop-in that starts the binary from the
-runtime image. Timers start ``shirudo bpm repo update`` and ``shirudo bpm
+root file system from ``/run/shirudo/runtime/usr/bin/shirudo``. Timers start
+``shirudo bpm repo update`` and ``shirudo bpm
 upgrade``, ``shirudo bpm tree sync``, the status keepalive and the map
 export. A udev rule for every new network device, and a timer after
 boot, start ``shirudo upatch reconcile``, which attaches XDP upatches to
@@ -146,8 +146,9 @@ the devices that match.
 
 The TPM holds the measurement register, an NV extend index anchored in
 PCR 9, the config PCR the bootstrap settings select, and the attestation
-key that signs evidence. The ECC EK salts the authenticated TPM
-session; init freezes EK's name in the identity map.
+key that signs evidence. The session key, a P-384 endorsement
+primary, salts the authenticated TPM sessions; init freezes its name in
+the identity map.
 
 How the parts depend on each other
 ----------------------------------
@@ -197,3 +198,31 @@ Where to read more
 - :doc:`design-decisions` gives the reasons behind the design.
 - :doc:`/security/threat-model` states what the design defends against
   and where it stops.
+
+Authenticated runtime entry
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Runtime services start ``/run/shirudo/runtime/usr/bin/shirudo`` directly.
+``make runtime`` links it as a separate static-PIE ELF, and
+``shirudo-gen-runtime`` stages those exact bytes, validated by
+``shirudo-runtime-elf``. A static target needs no interpreter or host
+library lookup. A dynamic extra binary needs the fixed runtime interpreter
+and its complete library closure from the same image.
+
+Starting the runtime through its dynamic loader made the loader the
+executable. The guard could not tell that from a direct loader invocation
+on any other binary of the image, which then got the full shirudo role.
+Fresh full authority is now granted only on exec of an executable the
+bootstrap bound from the image's ``usr/bin``; the loader started directly
+from the image gets none.
+
+The bootstrap binds the entry after it creates the final runtime mapping:
+the mapping's device number, its disk sequence and the inodes of the
+regular executables of its ``usr/bin``, ``usr/bin/shirudo`` first, go into
+``shirudo_rt_ent``, a versioned one-slot map. At most 16 executables are
+bound; a symlink, a directory or a non-executable file is not.
+The map is read-only to BPF programs. Only the bootstrap may open it
+writable, and it freezes the map after the one installation. An empty,
+malformed or mismatched binding grants no role. Executable mappings of a
+trusted task must come from the bound runtime, and the boot completion
+and runtime configuration paths check the binding again.

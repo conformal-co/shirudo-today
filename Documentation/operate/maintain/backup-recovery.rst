@@ -99,7 +99,9 @@ into a running target. Rebuild a lost target instead:
 Do not copy an eventlog, an activation journal or the tree state
 ``/var/lib/shirudo/bpm/upatch-tree/`` onto another target. The tree
 state records how far its own target got in the tree, and another
-target would skip every operation up to that point.
+target would skip every operation up to that point. The same holds for
+``/var/lib/shirudo/bpm/tree-left.json``, the trees a target left: on
+another target it would refuse publications that target never saw.
 
 Plan for eventlog growth
 ------------------------
@@ -148,9 +150,9 @@ Find the state from what the target shows, then follow its section.
    * - What you see
      - State
      - Way out
-   * - ``reboot-pending``, ``Pending: yes`` from ``image status``, and
-       ``shirudo: image state: Operation now in progress`` from other
-       commands
+   * - ``reboot-pending``, ``Activation pending: yes`` from ``image
+       status``, and ``<command>: image state: Operation now in
+       progress`` from other commands
      - `A config activation is pending`_
      - Reboot.
    * - The same, with ``init: boot-restore failed`` or ``init:
@@ -159,10 +161,11 @@ Find the state from what the target shows, then follow its section.
      - Fix the cause and reboot.
    * - ``boot-restore: failed to apply <file>`` at every boot
      - :ref:`boot-restore-lockout`
-     - Boot the previous kernel, remove the upatch, boot the new one. If
-       no kernel loads it, decommission.
+     - Boot the previous kernel, remove the upatch, boot the new one.
+       For a uprobe on an upgraded binary, install the previous build
+       and reboot. If nothing loads it, decommission.
    * - ``tampered`` with ``the config activation record does not belong
-       to this TPM boot``, and ``shirudo: image state: Stale file
+       to this TPM boot``, and ``<command>: image state: Stale file
        handle``
      - `TPM reset or restarted without a reboot`_
      - Reboot if you know the TPM was reset; otherwise handle an
@@ -175,8 +178,8 @@ Symptoms:
 
 - ``shirudo status`` reports ``reboot-pending`` with the reason ``a
   config activation is pending until the next reboot``.
-- ``shirudo image status`` prints ``Pending: yes`` and exits 1.
-- Every other command prints ``shirudo: image state: Operation now in
+- ``shirudo image status`` prints ``Activation pending: yes``.
+- Every other command prints ``<command>: image state: Operation now in
   progress`` and exits 1.
 
 Cause: ``shirudo image update`` stopped after it saved the pending
@@ -193,7 +196,7 @@ selection, or ``init`` failed after it recorded this boot's activation
    the node keeps running in this state with enforcement up.
 
 #. Check after the reboot that ``shirudo status`` reports ``ok`` and
-   ``shirudo image status`` prints ``Pending: no`` and
+   ``shirudo image status`` prints ``Activation pending: no`` and
    ``Consistent: yes``.
 
 At the next boot, ``init`` verifies the pending selection, records a
@@ -250,15 +253,15 @@ Symptoms:
 - The journal shows ``boot-restore: failed to apply <file>`` before the
   ``init`` lines above.
 - ``shirudo status`` reports ``reboot-pending``, and commands other than
-  ``status`` and ``image status`` fail with ``shirudo: image state:
+  ``status`` and ``image status`` fail with ``<command>: image state:
   Operation now in progress``.
 
 Cause: ``init`` restores the archive in name order and stops at the
 first upatch that fails, without unloading what it already loaded. The
 usual cause is a new kernel on which the upatch fails with
 ``verifier_rejected``, ``attach_target_missing`` or
-``kernel_abi_unsupported``. For an XDP upatch, a line ``XDP: attach
-<device>`` before it names a device whose driver refused the program: a
+``kernel_abi_unsupported``. For an XDP upatch, a line ``xdp: the driver
+of <device> refused the program`` before it names that device: a
 NIC added since the load, or a setting that survived the reboot, in the
 NIC's firmware or the hypervisor, such as LRO, header-data split or a
 device without multi-buffer XDP.
@@ -305,6 +308,17 @@ Decommission the target and provision it again. To avoid the state,
 make sure every archived upatch loads on a new kernel before you reboot
 into it (:doc:`/operate/maintain/upgrade`).
 
+A uprobe target does not bring this state about. When the binary or
+library a upatch probes is gone, lies on a file system the initrd does
+not mount below ``/sysroot``, or was replaced with another build by a
+package upgrade, no boot loads the upatch until the old file is back.
+The restore leaves it out, removes its archive and goes on, and the
+journal has ``boot-restore: <name> is not restored and its archive is
+removed, its uprobe target <path> is missing`` or ``is another build``.
+The target comes up without that upatch, and ``status`` says so until
+the next boot, see :ref:`status-degraded`. Load a upatch built for the
+binary that is there.
+
 TPM reset or restarted without a reboot
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -312,7 +326,7 @@ The activation journal records the TPM's reset count, which only a TPM
 reset or ``TPM2_Clear`` changes. When it changes while the system runs:
 
 - Every command that reads target state, except ``status`` and
-  ``image``, prints ``shirudo: image state: Stale file handle`` and
+  ``image``, prints ``<command>: image state: Stale file handle`` and
   exits 1. ``init``, ``genkey``, ``build``, ``help`` and ``version``
   skip that check.
 - ``shirudo status`` reports ``tampered`` with the reason ``the selected
@@ -321,7 +335,7 @@ reset or ``TPM2_Clear`` changes. When it changes while the system runs:
 - The register can be gone, which ``ChainIntact`` reports as a warning.
 
 A TPM restart, as a resume from hibernation does, keeps the reset count
-but clears the config PCR and the register: commands print ``shirudo:
+but clears the config PCR and the register: commands print ``<command>:
 image state: Structure needs cleaning``, and ``ConfigActive`` reads
 ``the config PCR, activation records and mounted config disagree``. A
 resume from suspend to RAM keeps both, and the target runs on; a config

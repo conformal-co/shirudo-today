@@ -24,11 +24,12 @@ promise.
 Version string
 --------------
 
-``shirudo version`` prints the version string and the version ID
-(:doc:`/reference/cli/version`)::
+``shirudo version`` prints the version string, the release name and the
+version ID (:doc:`/reference/cli/version`)::
 
-   shirudo (<describe><extraversion>, "<release-name>")
-   version-id: <version-id>
+   Version:               <describe><extraversion>
+   Release name:          <release-name>
+   Version ID:            <version-id>
 
 .. list-table::
    :header-rows: 1
@@ -112,8 +113,7 @@ Where it appears and what checks it:
        ``--expect-version-id=<hex>``
      - Compared with the target binary's ID. A difference refuses the
        command in phase ``pre_flight`` with ``version_mismatch``
-       (``EPERM``). Without the option, or with
-       ``--no-version-check``, nothing is compared.
+       (``EPERM``). Without the option, nothing is compared.
 
 The ID keeps an operator and a target of different builds apart when the
 operator asks for it. It authenticates nothing (R5 in
@@ -202,7 +202,7 @@ State the target keeps for itself:
    * - Config activation records under ``/var/lib/shirudo/config-update``
      - 1
      - Refused as malformed (``EBADMSG``). The active config can then
-       not be verified, and commands stop with ``shirudo: image state:``
+       not be verified, and commands stop with ``<command>: image state:``
        and the error.
    * - ``state.json`` and ``pending.json`` of the upatch tree and the
        lines of its ``outcomes``
@@ -249,7 +249,7 @@ target on builds of the same commit.
        map and the tamper and integrity counters that the initrd's
        ``init`` pinned and refuses maps whose layout differs from its
        own: a different identity layout stops every command with
-       ``shirudo: image state: Protocol error``.
+       ``<command>: image state: Protocol error``.
    * - Operator artifacts on a target of another build
      - Load when a key the target trusts signed them, the container and
        section versions match, and the target kernel accepts the signed
@@ -258,7 +258,8 @@ target on builds of the same commit.
    * - ``attest predict`` and ``attest verify`` against evidence from
        another build
      - Work as long as both builds compute event digests and the
-       register the same way. Nothing checks that.
+       register the same way and use the same attestation key
+       algorithm. Nothing checks the first.
    * - ``shirudo`` and the ``shirudo-build`` helper
      - ``shirudo`` runs the helper that ``SHIRUDO_BUILD`` names, else
        ``/usr/libexec/shirudo/shirudo-build`` (the compiled-in libexec

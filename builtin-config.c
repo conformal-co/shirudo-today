@@ -25,8 +25,10 @@ static const struct help config_help = {
 	.usage   = "shirudo config",
 	.summary = "Print the effective shirudo configuration in shirudo.conf "
 		   "syntax.\nWhen " CONF_PATH " is absent, prints "
-		   "the defaults.\nLocal-only.",
-	.footer  = "Starting point for a new config file:\n"
+		   "the defaults,\na starting point for a new file. "
+		   "Local-only.",
+	.footer  = "Examples:\n"
+		   "  shirudo config\n"
 		   "  shirudo config > " CONF_PATH,
 };
 
@@ -106,7 +108,8 @@ int cmd_config(int argc, const char **argv)
 		printf("# tpm.tcti = (unset, using device:/dev/tpmrm0)\n\n");
 	}
 
-	printf("# Exact DNS hosts that may use classical TLS key exchange.\n"
+	printf("# Exact DNS hosts that may use classical TLS key exchange,\n"
+	       "# on P-384, P-521 or X25519.\n"
 	       "# Targets honor this only from the immutable runtime image;\n"
 	       "# operators use the root-managed /etc/shirudo/shirudo.conf.\n"
 	       "# Leave empty for hybrid-only TLS.\n");
@@ -121,7 +124,6 @@ int cmd_config(int argc, const char **argv)
 	printf("map_export.json_path = %s\n", cfg.map_export_json_path);
 	printf("map_export.otel_endpoint = %s\n",
 	       cfg.map_export_otel_endpoint);
-	printf("map_export.tenant_id = %s\n", cfg.map_export_tenant_id);
 	printf("map_export.otel_insecure = %s\n",
 	       cfg.map_export_otel_insecure ? "true" : "false");
 	printf("map_export.otel_retries = %u\n",
@@ -132,5 +134,17 @@ int cmd_config(int argc, const char **argv)
 	printf("map_export.otlp_max_bytes = %u\n",
 	       cfg.map_export_otlp_max_bytes);
 
-	return cfg.map_export_valid && cfg.tls_classical_hosts_valid ? 0 : 1;
+	printf("\n# Self-enrollment of the attestation key through an\n"
+	       "# enrollment service. An empty URL leaves it off. The provider\n"
+	       "# is aws or tpm, and the CA file is the service's trust anchor.\n");
+	printf("enroll.url = %s\n", cfg.enroll_url);
+	printf("enroll.provider = %s\n", cfg.enroll_provider);
+	printf("enroll.ca_file = %s\n", cfg.enroll_ca_file);
+
+	printf("\n# The file of the token the backend's services know the\n"
+	       "# tenant by. Empty sends none.\n");
+	printf("tenant.token_file = %s\n", cfg.tenant_token_file);
+
+	return cfg.map_export_valid && cfg.tls_classical_hosts_valid &&
+	       cfg.enroll_valid && cfg.tenant_valid ? 0 : 1;
 }

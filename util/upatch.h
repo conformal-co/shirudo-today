@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <sys/stat.h>
 
+#include "usdt.h"
+
 /* The largest container the parser accepts. */
 #define UPATCH_FILE_MAX		(16u * 1024u * 1024u)
 
@@ -77,7 +79,8 @@ struct upatch_decoder_view {
 
 /*
  * Returns 0 on success, -errno on failure. Logs nothing -- caller
- * decides whether to emit user-facing diagnostics.
+ * decides whether to emit user-facing diagnostics. An unsigned BPF
+ * object, which no command reads, is -ENOEXEC.
  */
 int  upatch_open(const char *path, struct upatch *out);
 int  upatch_open_fd(int fd, struct upatch *out);
@@ -136,15 +139,15 @@ const __u8 *upatch_signed_unload_payload(const struct upatch *u);
 const void *upatch_signed_policy_labels(const struct upatch *u,
 					__u32 *len);
 /*
- * The payload type the signed sections carry, UPATCH_TYPE_BPF where they
- * carry none. A file opens only when it equals the header's type.
+ * The payload type the signed sections carry, or UPATCH_TYPE_SIGNED_BPF
+ * when there is no type section. It must match the header's type.
  */
 __u32 upatch_signed_type(const struct upatch *u);
 /* The agent .jar of a Java load, NULL where there is none. */
 const void *upatch_signed_jar(const struct upatch *u, __u32 *len);
 
 /*
- * An upatch name: [A-Za-z0-9._-]+ not starting with '.', so nothing that
+ * A upatch name: [A-Za-z0-9._-]+ not starting with '.', so nothing that
  * leaves the bpffs or the archive directory, and short enough for its pin
  * directory, which spells each '.' in two bytes, to fit NAME_MAX.
  */
@@ -169,6 +172,13 @@ struct prog_spec {
 	size_t kprobe_sym_buf_len;
 	const char **kprobe_syms;
 	__u32 nr_kprobe_syms;
+	/* The UPUS block, which every usdt program holds a copy of. */
+	__u16 usdt_machine;
+	struct usdt_spec *usdt_specs;
+	__u32 nr_usdt_specs;
+	/* By site, one for each of uprobe_offsets. */
+	__u32 *usdt_spec_ids;
+	__u64 *usdt_ref_ctr_offsets;
 	int target_fd;
 	struct stat target_stat;
 };
@@ -183,10 +193,15 @@ static inline bool kind_is_uprobe_single(__u32 kind)
 	return kind == UPATCH_ATTACH_UPROBE || kind == UPATCH_ATTACH_URETPROBE;
 }
 
+static inline bool kind_is_usdt(__u32 kind)
+{
+	return kind == UPATCH_ATTACH_USDT;
+}
+
 /* The kinds that attach to a userspace binary named in the UPUT block. */
 static inline bool kind_has_uprobe_target(__u32 kind)
 {
-	return kind_is_uprobe_multi(kind) || kind_is_uprobe_single(kind);
+	return kind_is_uprobe_multi(kind) || kind_is_uprobe_single(kind) || kind_is_usdt(kind);
 }
 
 static inline bool kind_is_kprobe_multi(__u32 kind)
@@ -226,10 +241,23 @@ void prog_specs_free(struct prog_spec *specs, __u32 nr_progs);
 __u32 prog_specs_xdp_classes(const struct prog_spec *specs, __u32 nr_progs);
 
 /*
- * The target's upatch lifecycle, which builtin-upatch.c implements for
- * init, bpm and keys: boot restore, install, unload.
+ * The uprobe target whose check stopped a load before it loaded
+ * anything: err is the errno of the check, 0 when no target stopped it.
  */
-int upatch_restore(const char *path);
+struct upatch_target_err {
+	int	err;
+	char	path[UPATCH_UPROBE_PATH_MAX];
+};
+
+/*
+ * The target's upatch lifecycle, which builtin-upatch.c implements for
+ * init, bpm and keys: boot restore, install, unload. A restore takes
+ * the directory open_in_root() resolves the upatch's uprobe targets and
+ * policy label paths in, -1 for the caller's root, and says in *target,
+ * where that is not NULL, whether a uprobe target stopped it.
+ */
+int upatch_restore(const char *path, int root_fd,
+		   struct upatch_target_err *target);
 int upatch_install(const char *path);
 int upatch_remove(const char *path);
 /*
@@ -267,5 +295,19 @@ int upatch_purge(const char *name, const struct cert *signer,
  * signer, and when the register lock cannot be taken.
  */
 int upatch_purge_check(const char *name);
+
+/*
+ * Detach, unpin and unarchive the upatch name of this type and payload
+ * without a directive, because the node leaves the upatch tree that
+ * loaded it: 1 when the unload was measured, 0 when the name holds
+ * another payload or none, which the tree did not load, or only an
+ * archive of this payload, which goes without an unload, -errno on
+ * failure, as when what the name holds cannot be read. What this boot's
+ * records do not cover is undone first, as a load and an unload do it,
+ * so that a leave stopped between an unload's event and its detach does
+ * not measure that unload twice.
+ */
+int upatch_leave(const char *name, __u32 type,
+		 const __u8 payload[UPATCH_PAYLOAD_HASH_LEN]);
 
 #endif /* SHIRUDO_UTIL_UPATCH_H */

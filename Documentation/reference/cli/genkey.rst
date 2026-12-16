@@ -20,7 +20,7 @@ Usage
 
 .. code-block:: none
 
-   shirudo genkey [--force | -f] [--keys-dir <dir> | --keys-dir=<dir>]
+   shirudo genkey [--force | -f] [--keys-dir <dir>]
 
 Description
 -----------
@@ -45,15 +45,19 @@ Description
 #. It logs ``genkey: created shirudo ML-DSA-87 signing material at
    <dir>`` at audit priority.
 
-With ``--force``, ``genkey`` writes the new pair as ``*.new``, keeps the
-old key as ``signing_key.pem.old`` until both new files are in place,
-then removes the old key. A failure between the two renames puts the old
-key back.
+``genkey`` stages both files as ``*.new`` and locks the keys directory
+while installing them. The first install refuses to replace existing
+files. On file systems without a no-replace rename, it links the files
+into place. With ``--force``, ``genkey`` renames the files and keeps the
+previous key as ``signing_key.pem.old`` until both are in place. After a
+stop during installation, rerun ``genkey`` in the same directory. If the
+staged certificate matches the installed key, it finishes that pair
+and returns without generating another.
 
 The signing commands read a key only when it is a regular file with mode
 0600. Pass the same ``--keys-dir`` to :doc:`build`, :doc:`keys`
-``vouch``, :doc:`bpm` ``build`` and ``tree append``, and :doc:`image`
-``build``. ``bpm push`` ignores ``SHIRUDO_KEYS_DIR`` and signs only with
+``vouch``, :doc:`bpm` ``build``, ``tree create`` and ``tree append``,
+and :doc:`image` ``build``. ``bpm push`` ignores ``SHIRUDO_KEYS_DIR`` and signs only with
 an explicit ``--keys-dir`` or ``--index-key`` and ``--index-cert``.
 
 .. warning::

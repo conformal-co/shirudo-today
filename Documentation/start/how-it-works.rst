@@ -27,9 +27,9 @@ mechanisms in depth.
 
 .. figure:: /images/start-how-it-works.svg
    :alt: The operator host builds, signs and pushes to an OCI registry. The
-         target pulls, its kernel checks the signature and runs the loader,
-         its TPM extends the register and signs evidence, which the
-         operator verifies.
+         target pulls from the registry, its kernel checks the signature
+         and runs the loader, and its TPM extends the register and signs
+         evidence, which the operator verifies.
 
    Figure 1. The life of a upatch. Only the operator host holds the
    signing key, and only the target's TPM signs evidence.
@@ -176,7 +176,7 @@ Two more timers send telemetry while upatches run.
 ``shirudo-map-export.timer`` runs ``shirudo upatch map --all``, which reads
 the maps of every loaded upatch, runs their serializers and signed Lua
 decoders, and sends the records to the destinations the config image's
-``map_export`` settings name. It runs five seconds after the previous run
+``map_export`` settings name. It runs 60 seconds after the previous run
 ends. ``shirudo-keepalive.timer`` runs ``shirudo status --otel`` a minute
 after the previous run ends, which sends the target's status record and
 the TPM's quote of it as an OTLP log record when an endpoint is

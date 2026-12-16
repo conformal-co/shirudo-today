@@ -44,6 +44,7 @@
 #include "package.h"
 #include "paths.h"
 #include "upatch.h"
+#include "uprobe-source.h"
 #include "version.h"
 #include "vmlinux.h"
 
@@ -1293,18 +1294,6 @@ static const char *build_vmlinux_from_cwd(char *out, size_t cap)
 	return NULL;
 }
 
-static const char *build_shirudo_bpf_include(char *out)
-{
-	char header[PATH_MAX];
-
-	if (!realpath("bpf/lib", out))
-		return NULL;
-	if (strsprintf(header, sizeof(header), "%s/serializer.h",
-		       out) < 0 || access(header, R_OK))
-		return NULL;
-	return out;
-}
-
 static int build_remove_tree(const char *path)
 {
 	struct dirent *entry;
@@ -1437,9 +1426,9 @@ static int build_policy_labels(const struct bpm_build_upatch *u,
 
 static int build_upatches(struct bpm_build_spec *spec, const char *pkey,
 			  const char *cert, const char *vmlinux_override,
-			  const char *shirudo_bpf_incdir,
 			  const struct bpm_build_input_override *overrides,
-			  size_t n_overrides, bool update)
+			  size_t n_overrides, struct uprobe_source *usrc,
+			  bool update)
 {
 	const char *vmlinux_h = vmlinux_override;
 
@@ -1482,11 +1471,11 @@ static int build_upatches(struct bpm_build_spec *spec, const char *pkey,
 			}
 			if (strsprintf(object, sizeof(object), "%s.bpf.o", load) < 0)
 				return -ENAMETOOLONG;
-			ret = build_compile(source, object, vmlinux_h, NULL,
-					    shirudo_bpf_incdir);
+			ret = build_compile(source, object, vmlinux_h, NULL);
 			if (ret) {
-				pr_err("bpm build: compile %s failed", u->source);
-				return ret < 0 ? ret : -EIO;
+				pr_err("bpm build: %s does not compile", u->source);
+				/* -EINVAL: said, which the caller then leaves. */
+				return -EINVAL;
 			}
 			bpf_o = object;
 			src_path = source;
@@ -1509,7 +1498,7 @@ static int build_upatches(struct bpm_build_spec *spec, const char *pkey,
 			}
 		}
 		ret = build_package_load(bpf_o, src_path, load, name,
-					 labels, nr_labels, pkey, cert);
+					 labels, nr_labels, usrc, pkey, cert);
 		xfree(labels, size_mul(nr_labels, sizeof(*labels)));
 		if (bpf_o == object)
 			unlink(object);
@@ -1799,10 +1788,12 @@ enum bpm_build_opt {
 	BPM_BUILD_KEYS_DIR,
 	BPM_BUILD_VMLINUX,
 	BPM_BUILD_RODATA_INPUT,
+	BPM_BUILD_SYSROOT,
+	BPM_BUILD_UPROBE_FILE,
 };
 
 static const struct opt_spec bpm_build_opts[] = {
-	[BPM_BUILD_FILE] = { "--file", 0, 0, "<name>.bee",
+	[BPM_BUILD_FILE] = { "--file", 0, 0, "<file.bee>",
 		"the Beefile to build, in the context directory" },
 	[BPM_BUILD_VERSION] = { "--version", 0, 0, "<version>",
 		"the SemVer 2.0.0 version of the package" },
@@ -1812,6 +1803,12 @@ static const struct opt_spec bpm_build_opts[] = {
 		"compile against it" },
 	[BPM_BUILD_RODATA_INPUT] = { "--rodata-input", 0, OPT_REPEAT,
 		"<name>=<path>", "a file for a .rodata input (repeatable)" },
+	[BPM_BUILD_SYSROOT] = { "--sysroot", 0, 0, "<dir>",
+		"read the binary of each uprobe section inside <dir>, a copy "
+		"of the target's root" },
+	[BPM_BUILD_UPROBE_FILE] = { "--uprobe-file", 0, OPT_REPEAT,
+		"<path>=<file>", "read <file> for the uprobe binary <path>, "
+		"over --sysroot (repeatable)" },
 };
 
 static const struct help_section bpm_build_sections[] = {
@@ -1819,15 +1816,25 @@ static const struct help_section bpm_build_sections[] = {
 };
 
 static const struct help bpm_build_help = {
-	.usage	    = "shirudo bpm build [context] --version <version> "
-		      "[--file <name>.bee]\n"
+	.usage	    = "shirudo bpm build [<context>] --version <version> "
+		      "[--file <file.bee>]\n"
 		      "                         [--keys-dir <dir>] "
 		      "[--vmlinux <vmlinux.h>]\n"
-		      "                         [--rodata-input <name>=<path>]...",
-	.summary    = "Build a signed .bee package from a Beefile. Operator-only; "
-		      "needs the\nsigning keys.",
+		      "                         [--rodata-input <name>=<path>]...\n"
+		      "                         [--sysroot <dir>] "
+		      "[--uprobe-file <path>=<file>]...",
+	.summary    = "Build a signed .bee package from the Beefile of a "
+		      "context directory.\nRuns on the operator host, with "
+		      "the signing key.",
 	.sections   = bpm_build_sections,
 	.n_sections = ARRAY_SIZE(bpm_build_sections),
+	.footer	    = "Examples:\n"
+		      "  shirudo bpm build upatches/kernel-obs --version 1.0.0 "
+		      "--keys-dir <keys-dir>\n"
+		      "  shirudo bpm build upatches/tls-pqc-kex --version 1.0.0 "
+		      "\\\n"
+		      "      --keys-dir <keys-dir> --uprobe-file \\\n"
+		      "      /usr/lib/x86_64-linux-gnu/libssl.so.3=<libssl.so.3>",
 };
 
 enum config_update_opt {
@@ -1840,13 +1847,14 @@ enum config_update_opt {
 };
 
 static const struct opt_spec config_update_opts[] = {
-	[CONFIG_UPDATE_FILE] = { "--file", 0, 0, "<name>.bee",
+	[CONFIG_UPDATE_FILE] = { "--file", 0, 0, "<file.bee>",
 		"the Beefile, instead of the base package's" },
 	[CONFIG_UPDATE_BASE_PACKAGE] = { "--base-package", 0, 0,
-		"<package.bee|oci://host/repo:tag>",
-		"the package the update builds on" },
+		"<package>",
+		"the package the update builds on, a .bee file or an oci:// "
+		"reference" },
 	[CONFIG_UPDATE_BASE_DIGEST] = { "--base-digest", 0, 0,
-		"sha256:<manifest>",
+		"sha256:<hex>",
 		"the manifest digest of an oci:// base package" },
 	[CONFIG_UPDATE_VERSION] = { "--version", 0, 0, "<version>",
 		"the SemVer 2.0.0 version of the update" },
@@ -1861,30 +1869,33 @@ static const struct help_section config_update_sections[] = {
 };
 
 static const struct help config_update_help = {
-	.usage	    = "shirudo bpm config update --base-package "
-		      "<package.bee|oci://host/repo:tag>\n"
-		      "                                 --version <version> "
-		      "[options]",
+	.usage	    = "shirudo bpm config update --base-package <package> "
+		      "--version <version>\n"
+		      "                                 [options]",
 	.summary    = "Build a config update package on a base package. Without "
 		      "--file, the\nBeefile and the updater inputs come from "
 		      "--base-package and are trusted\nas operator-side code. "
 		      "An oci:// base package needs --base-digest, the\n"
-		      "manifest digest bpm push printed for it.",
+		      "manifest digest bpm push printed for it. Runs on the "
+		      "operator host, with\nthe signing key.",
 	.sections   = config_update_sections,
 	.n_sections = ARRAY_SIZE(config_update_sections),
+	.footer	    = "Examples:\n"
+		      "  shirudo bpm config update --version 1.0.1 \\\n"
+		      "      --base-package ./site-config-1.0.0.bee "
+		      "--keys-dir <keys-dir>",
 };
 
 static int __build_bpm_build(int argc, const char **argv,
-			     struct bpm_build_input_override *overrides)
+			     struct bpm_build_input_override *overrides,
+			     struct uprobe_source *usrc)
 {
 	const char *context = ".", *file_arg = NULL, *version = NULL;
 	const char *keys_arg = NULL, *vmlinux_arg = NULL;
 	size_t n_overrides = 0;
 	const char *vmlinux_override = NULL;
-	const char *shirudo_bpf_incdir = NULL;
 	char build_file[PATH_MAX], resolved_file[PATH_MAX];
 	char keys_dir[PATH_MAX], vmlinux_abs[PATH_MAX];
-	char shirudo_bpf_incdir_buf[PATH_MAX];
 	char keys_abs[PATH_MAX], pkey[PATH_MAX], cert_path[PATH_MAX];
 	char fingerprint[CRYPTO_SHA256_LEN * 2 + 1];
 	__u8 digest[CRYPTO_SHA256_LEN];
@@ -1922,6 +1933,26 @@ static int __build_bpm_build(int argc, const char **argv,
 			if (ret)
 				return ret;
 			break;
+		case BPM_BUILD_SYSROOT:
+			ret = uprobe_source_set_sysroot(usrc, p.value);
+			if (ret) {
+				pr_err("bpm build: --sysroot %s: %s", p.value,
+				       strerror(-ret));
+				return ret;
+			}
+			break;
+		case BPM_BUILD_UPROBE_FILE:
+			ret = uprobe_source_add_file(usrc, p.value);
+			if (ret > 0) {
+				opt_usage(&p, "--uprobe-file takes <path>=<file>, an absolute <path> once");
+				return EXIT_USAGE;
+			}
+			if (ret) {
+				pr_err("bpm build: --uprobe-file %s: %s",
+				       p.value, strerror(-ret));
+				return ret;
+			}
+			break;
 		case OPT_ARG:
 			if (++positional > 1) {
 				opt_usage(&p, "unexpected argument '%s'",
@@ -1937,7 +1968,7 @@ static int __build_bpm_build(int argc, const char **argv,
 		}
 	}
 	if (!version) {
-		opt_usage(&p, "--version <version> is required");
+		opt_usage(&p, "takes --version <version>");
 		return EXIT_USAGE;
 	}
 	if (!build_version_ok(version)) {
@@ -1968,7 +1999,6 @@ static int __build_bpm_build(int argc, const char **argv,
 							  sizeof(vmlinux_abs));
 	if (!getcwd(out_dir, sizeof(out_dir)))
 		return -errno;
-	shirudo_bpf_incdir = build_shirudo_bpf_include(shirudo_bpf_incdir_buf);
 	if (file_arg) {
 		if (strscpy(build_file, file_arg, sizeof(build_file)) < 0)
 			return -ENAMETOOLONG;
@@ -2027,7 +2057,9 @@ static int __build_bpm_build(int argc, const char **argv,
 	if (ret)
 		goto out_cert;
 	ret = build_upatches(spec, pkey, cert_path, vmlinux_override,
-			     shirudo_bpf_incdir, overrides, n_overrides, false);
+			     overrides, n_overrides, usrc, false);
+	if (!ret)
+		ret = uprobe_source_check_used(usrc, "bpm build");
 	if (!ret)
 		ret = build_archive("bpm build", spec, version, cert_path,
 				    fingerprint, out_dir);
@@ -2044,12 +2076,15 @@ out:
 static int build_bpm_build(int argc, const char **argv)
 {
 	struct bpm_build_input_override *overrides;
+	struct uprobe_source usrc;
 	int ret;
 
 	overrides = xcalloc(BPM_BUILD_MAX_ENTRIES, sizeof(*overrides));
 	if (!overrides)
 		return -ENOMEM;
-	ret = __build_bpm_build(argc, argv, overrides);
+	uprobe_source_init(&usrc);
+	ret = __build_bpm_build(argc, argv, overrides, &usrc);
+	uprobe_source_free(&usrc);
 	xfree(overrides, BPM_BUILD_MAX_ENTRIES * sizeof(*overrides));
 	return ret;
 }
@@ -2529,17 +2564,23 @@ static int build_bpm_config_update(int argc, const char **argv)
 }
 
 static const struct help bpm_operator_help = {
-	.usage	 = "shirudo bpm build [context] --version <version> [options]\n"
-		   "       shirudo bpm config update --base-package "
-		   "<package> --version <version> [options]\n"
-		   "       shirudo bpm push <package-file> <repository> "
+	.usage	 = "shirudo bpm build [<context>] --version <version> "
 		   "[options]\n"
-		   "       shirudo bpm tree append <package-file> <repository> "
+		   "       shirudo bpm config update --base-package "
+		   "<package> --version <version>\n"
+		   "                                 [options]\n"
+		   "       shirudo bpm push <file.bee> <repository> [options]\n"
+		   "       shirudo bpm tree create <repository> --tree-id <id> "
+		   "[options]\n"
+		   "       shirudo bpm tree append <package> <repository> "
 		   "[options]\n"
 		   "       shirudo bpm tree show <repository> --cert <cert.der> "
 		   "[options]",
-	.summary = "Operator-only BPM commands, implemented in shirudo-build "
-		   "and reached\nthrough `shirudo bpm`. Each takes --help.",
+	.summary = "The bpm commands of the operator host, which the "
+		   "shirudo-build helper\nruns for `shirudo bpm`. Each takes "
+		   "--help.",
+	.footer	 = "Examples:\n"
+		   "  shirudo help bpm build",
 };
 
 int build_bpm(int argc, const char **argv)
@@ -2551,6 +2592,8 @@ int build_bpm(int argc, const char **argv)
 		return argc < 2 ? EXIT_USAGE : 0;
 	}
 	if (!strcmp(argv[1], "build")) {
+		build_cmd = "bpm build";
+		build_cmd_reports = false;
 		ret = build_bpm_build(argc - 1, argv + 1);
 		if (ret == EXIT_USAGE)
 			return EXIT_USAGE;
@@ -2560,6 +2603,8 @@ int build_bpm(int argc, const char **argv)
 	}
 	if (!strcmp(argv[1], "config") && argc >= 3 &&
 	    !strcmp(argv[2], "update")) {
+		build_cmd = "bpm config update";
+		build_cmd_reports = false;
 		ret = build_bpm_config_update(argc - 2, argv + 2);
 		if (ret == EXIT_USAGE)
 			return EXIT_USAGE;
@@ -2567,10 +2612,19 @@ int build_bpm(int argc, const char **argv)
 			pr_err("bpm config update: %s", strerror(-ret));
 		return ret ? 1 : 0;
 	}
-	if (!strcmp(argv[1], "push"))
+	if (!strcmp(argv[1], "push")) {
+		build_cmd = "bpm push";
 		return build_bpm_push(argc - 1, argv + 1);
-	if (!strcmp(argv[1], "tree"))
+	}
+	if (!strcmp(argv[1], "tree")) {
+		if (argc >= 3 && !strcmp(argv[2], "create"))
+			build_cmd = "bpm tree create";
+		else if (argc >= 3 && !strcmp(argv[2], "show"))
+			build_cmd = "bpm tree show";
+		else
+			build_cmd = "bpm tree append";
 		return build_bpm_tree(argc - 1, argv + 1);
+	}
 	pr_err("bpm: '%s' is not an operator bpm command", argv[1]);
 	return EXIT_USAGE;
 }

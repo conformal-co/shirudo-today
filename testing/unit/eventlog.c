@@ -125,6 +125,7 @@ static void nul_in_the_log_is_refused(void)
 }
 
 #define DIGEST_HEX "abababababababababababababababababababababababababababababababab"
+#define OTHER_HEX "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
 #define OPERATION "sha256:" DIGEST_HEX
 
 static void tree_record(char *buf, size_t cap, __s64 seq, const char *op)
@@ -140,6 +141,96 @@ static void tree_record(char *buf, size_t cap, __s64 seq, const char *op)
 	json_obj_close(&e);
 	json_obj_close(&e);
 	ASSERT_EQ(e.err, 0);
+}
+
+static void leave_record_of(char *buf, size_t cap, const char *tree_id)
+{
+	struct json_emit e = { .buf = buf, .cap = cap };
+	__u8 digest[32];
+
+	memset(digest, 9, sizeof(digest));
+	eventlog_record_open(&e, "tree_leave", digest);
+	json_obj_open_key(&e, "leave");
+	json_kv_string(&e, "tree_id", tree_id);
+	json_kv_int(&e, "last_seq", 3);
+	json_kv_string(&e, "projection_root", DIGEST_HEX);
+	json_obj_close(&e);
+	json_obj_close(&e);
+	ASSERT_EQ(e.err, 0);
+}
+
+static void leave_record(char *buf, size_t cap)
+{
+	leave_record_of(buf, cap, "fleet-base");
+}
+
+/*
+ * A leave is measured once: a run that finds it as the last tree record
+ * of the boot does not extend again. A leave of the same tree at the same
+ * cursor that lies before a later tree record is an earlier one.
+ */
+static void leave_is_measured_when_it_is_the_last_tree_record(void)
+{
+	char init[1024], tree[1024], leave[1024], other[1024], text[8192];
+	int len;
+
+	use_log();
+	record(init, sizeof(init), "init", 1);
+	tree_record(tree, sizeof(tree), 3, OPERATION);
+	leave_record(leave, sizeof(leave));
+	leave_record_of(other, sizeof(other), "fleet-canary");
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 3, DIGEST_HEX), 0);
+	len = strsprintf(text, sizeof(text), "%s\n%s\n", init, tree);
+	ASSERT_TRUE(len > 0);
+	write_log(text, (size_t)len);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 3, DIGEST_HEX), 0);
+	len = strsprintf(text, sizeof(text), "%s\n%s\n%s\n", init, tree,
+			 leave);
+	ASSERT_TRUE(len > 0);
+	write_log(text, (size_t)len);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 3, DIGEST_HEX), 1);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 4, DIGEST_HEX), 0);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-canary", 3, DIGEST_HEX), 0);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 3, OTHER_HEX), 0);
+	len = strsprintf(text, sizeof(text), "%s\n%s\n%s\n%s\n", init, tree,
+			 leave, tree);
+	ASSERT_TRUE(len > 0);
+	write_log(text, (size_t)len);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 3, DIGEST_HEX), 0);
+	len = strsprintf(text, sizeof(text), "%s\n%s\n%s\n", init, leave,
+			 other);
+	ASSERT_TRUE(len > 0);
+	write_log(text, (size_t)len);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-base", 3, DIGEST_HEX), 0);
+	EXPECT_EQ(eventlog_tree_leave_last("fleet-canary", 3, DIGEST_HEX), 1);
+	drop_log();
+}
+
+/*
+ * Two trees that start with the same operations give them the same
+ * digests at the same sequence numbers. What the node measured for the
+ * tree it left must not pass for an operation of the tree it joined.
+ */
+static void tree_op_before_a_leave_is_not_this_tree_s(void)
+{
+	char init[1024], tree[1024], leave[1024], text[4096];
+	int len;
+
+	use_log();
+	record(init, sizeof(init), "init", 1);
+	tree_record(tree, sizeof(tree), 3, OPERATION);
+	leave_record(leave, sizeof(leave));
+	len = strsprintf(text, sizeof(text), "%s\n%s\n%s\n", init, tree,
+			 leave);
+	ASSERT_TRUE(len > 0);
+	write_log(text, (size_t)len);
+	EXPECT_EQ(eventlog_tree_op_measured(3, OPERATION), 0);
+	len = strsprintf(text, sizeof(text), "%s\n%s\n%s\n%s\n", init, tree,
+			 leave, tree);
+	ASSERT_TRUE(len > 0);
+	write_log(text, (size_t)len);
+	EXPECT_EQ(eventlog_tree_op_measured(3, OPERATION), 1);
+	drop_log();
 }
 
 /*
@@ -252,7 +343,7 @@ static void upatch_records_name_type_and_direction(void)
 	__u32 type = 0;
 	bool load = false;
 
-	EXPECT_STREQ(eventlog_upatch_record(UPATCH_TYPE_BPF, true),
+	EXPECT_STREQ(eventlog_upatch_record(UPATCH_TYPE_SIGNED_BPF, true),
 		     "upatch_load");
 	EXPECT_STREQ(eventlog_upatch_record(UPATCH_TYPE_JAVA, false),
 		     "java_unload");
@@ -262,7 +353,7 @@ static void upatch_records_name_type_and_direction(void)
 	EXPECT_TRUE(load);
 	EXPECT_TRUE(eventlog_upatch_record_parse("upatch_unload", &type,
 						 &load));
-	EXPECT_UEQ(type, UPATCH_TYPE_BPF);
+	EXPECT_UEQ(type, UPATCH_TYPE_SIGNED_BPF);
 	EXPECT_FALSE(load);
 	EXPECT_FALSE(eventlog_upatch_record_parse("java_loa", &type, &load));
 	EXPECT_FALSE(eventlog_upatch_record_parse("upatch_load ", &type,
@@ -333,11 +424,62 @@ static void measured_set_uses_the_decoded_payload(void)
 	drop_log();
 }
 
+/* A log of an init record and n loads, of the upatches u0000 on. */
+static void write_loads(int n)
+{
+	static const char load[] =
+		"{\"type\":\"upatch_load\",\"upatch\":{\"name\":\"u%04d\","
+		"\"payload_sha256\":\"" DIGEST_HEX "\"}}\n";
+	static const char init[] = "{\"type\":\"init\"}\n";
+	size_t cap = sizeof(init) + (size_t)n * (sizeof(load) + 4), len;
+	char *log = malloc(cap);
+	int i;
+
+	ASSERT_TRUE(log);
+	memcpy(log, init, sizeof(init));
+	len = sizeof(init) - 1;
+	for (i = 0; i < n; i++) {
+		int ret = strsprintf(log + len, cap - len, load, i);
+
+		ASSERT_TRUE(ret > 0);
+		len += (size_t)ret;
+	}
+	write_log(log, len);
+	free(log);
+}
+
+/*
+ * The set takes MEASURED_MAX names, and a log that records one more load
+ * no longer folds: measured_room() is what refuses that load beforehand.
+ */
+static void measured_set_has_room_up_to_its_capacity(void)
+{
+	struct measured_set *set;
+
+	use_log();
+	write_loads(MEASURED_MAX - 1);
+	ASSERT_EQ(measured_set_log(&set), 0);
+	EXPECT_TRUE(measured_room(set, "another"));
+	measured_set_free(set);
+	write_loads(MEASURED_MAX);
+	ASSERT_EQ(measured_set_log(&set), 0);
+	EXPECT_TRUE(measured_holds(set, "u4095", DIGEST_HEX));
+	EXPECT_FALSE(measured_room(set, "another"));
+	EXPECT_TRUE(measured_room(set, "u0000"));
+	measured_set_free(set);
+	write_loads(MEASURED_MAX + 1);
+	EXPECT_EQ(measured_set_log(&set), -ENOSPC);
+	drop_log();
+}
+
 static const struct unit_case cases[] = {
 	UNIT_CASE(measured_set_uses_the_decoded_payload),
+	UNIT_CASE(measured_set_has_room_up_to_its_capacity),
 	UNIT_CASE(unfinished_append_is_no_record),
 	UNIT_CASE(nul_in_the_log_is_refused),
 	UNIT_CASE(tree_op_measured_this_boot),
+	UNIT_CASE(tree_op_before_a_leave_is_not_this_tree_s),
+	UNIT_CASE(leave_is_measured_when_it_is_the_last_tree_record),
 	UNIT_CASE(set_counts_in_an_init_record_alone),
 	UNIT_CASE(upatch_records_name_type_and_direction),
 	UNIT_CASE(java_records_count_as_upatch_events),

@@ -33,17 +33,20 @@ Before you begin
      Host:                  docs
      Roles:                 target
      Status:                ok
-     Version ID:            d0d7aa800303439023907d1979d917d46a21bec21f816689c138728a28e84af9
+     Version ID:            f6bdf3bac00f389e530f79e9c13ecb59df583dd60b6c2e491fb641f7c3e9b7d3
+     Initialized:           2026-12-11T16:41:31Z, in the initrd
 
      Conditions:
        TYPE               STATUS  DETAIL
        LsmAttached        OK      lsm/bpf link present and pinned
-       KeyringSealed      OK      bpf serial 272801410, dm-verity serial 799624487, pins match
+       KeyringSealed      OK      bpf serial 225748000, dm-verity serial 1067510859, pins match
        ChainIntact        OK      live register equals the eventlog replay
        UpatchesMeasured   OK      every pinned or archived upatch is in this boot's records
        TpmMeasured        OK      NV index 0x01818E00 readable
-       ConfigActive       OK      config 6d5ed552f448.. is active
+       ConfigActive       OK      config 0bf6491fdc7b.. is active
        XdpCovered         OK      every device an XDP upatch selects runs it
+       BinariesCovered    OK      every labeled or probed file has its label or its probes
+       TreeApplied        OK      no upatch tree configured
      ...
 
   A verdict other than ``ok`` is followed by its reason in parentheses,
@@ -51,7 +54,7 @@ Before you begin
   detail. Look the verdict up under `Status verdicts`_. ``status`` exits
   0 whatever the verdict unless you pass ``--check``, so read the
   ``Status`` line, not the exit status. If ``status`` itself prints
-  ``shirudo: image state:``, start from that message under `Commands
+  ``<command>: image state:``, start from that message under `Commands
   refused before they run`_.
 - Every message shirudo prints also goes to the journal under the
   identifier ``shirudo``. Read the messages of this boot, and the two
@@ -70,16 +73,17 @@ Commands refused before they run
 --------------------------------
 
 On a production target every target command except ``init`` first
-checks its runtime authority, the TPM and the config activation. A refusal prints ``shirudo: image state:`` and the error,
-and the command exits 1 without doing anything.
+checks its runtime authority, the TPM and the config activation. A
+refusal prints ``<command>: image state:`` and the error, and the
+command exits 1 without doing anything.
 
-``shirudo: image state: Permission denied``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``<command>: image state: Permission denied``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: console
 
    target# /usr/local/bin/shirudo status
-   shirudo: image state: Permission denied
+   status: image state: Permission denied
 
 Meaning
    The command has no runtime authority, or the TPM is not the one
@@ -89,46 +93,54 @@ Causes
    - You ran a copy of the binary other than the runtime image's, for
      example the one a package installed under ``/usr/bin``. The LSM
      refuses it the identity pin, which also counts as ``ObjGet``.
-   - A shipped unit runs the host's installed binary because its
-     drop-in is missing.
-   - The message follows ``tpm: not the TPM init bound (attestation key
+   - A drop-in or override of your own runs a binary outside the
+     runtime image.
+   - The message follows ``tpm: not the TPM init bound (session key
      name differs)``: the TPM that answers is not the TPM ``init`` bound
      this boot.
 
 Action
    - Run ``/run/shirudo/runtime/usr/bin/shirudo``, see
      :ref:`runtime-invocation`.
-   - Install the drop-ins for every unit, see :ref:`unit-drop-ins`.
+   - Point every ``ExecStart=`` at the runtime image's binary, see
+     :ref:`unit-drop-ins`.
    - A different TPM is an incident, see
      :doc:`/operate/troubleshoot/incident-tampered`.
 
-``shirudo: image state: Operation not permitted``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``<command>: --cert is refused on a target``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Meaning
-   The command carries a setting that a production target takes only
-   from its authenticated images.
+   The command carries an option whose value a production target takes
+   only from its authenticated images: ``--keys-dir``, ``--cert`` or
+   ``--tcti``. ``attest verify`` and ``attest predict`` with ``--cert``
+   run on the operator host, not on a target.
+
+Action
+   - Drop the option, or run the command on the operator host.
+
+``<command>: image state: Operation not permitted``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Meaning
+   The environment carries a setting that a production target takes
+   only from its authenticated images.
 
 Causes
-   - An argument starts with ``--keys-dir``, ``--cert`` or ``--tcti``.
-     A target refuses all three, so ``attest verify`` and ``attest
-     predict`` with ``--cert=`` run on the operator host, not on a
-     target.
    - The message follows ``bootstrap override <name> is forbidden``: the
      environment sets one of ``SHIRUDO_KEYS_DIR``, ``SHIRUDO_TPM_TCTI``,
      ``SHIRUDO_TPM_OWNER_AUTH``, ``SHIRUDO_EVENTLOG_PATH``,
-     ``SHIRUDO_EVENTLOG_PENDING_PATH``, ``SHIRUDO_INITRD_RELEASE`` or
-     ``SHIRUDO_SYSROOT``. ``init`` refuses the same variables with
+     ``SHIRUDO_EVENTLOG_PENDING_PATH`` or ``SHIRUDO_INITRD_RELEASE``.
+     ``init`` refuses the same variables with
      ``init: authenticated image settings: Operation not permitted``.
 
 Action
-   - Drop the argument, or run the command on the operator host.
    - Unset the variable in your shell, or remove it from the
      environment file of the unit: ``/etc/shirudo/map-export.env`` or
      ``/etc/shirudo/bpm/environment``.
 
-``shirudo: image state: Operation now in progress``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``<command>: image state: Operation now in progress``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Meaning
    A config activation is pending until the next reboot. Only
@@ -147,8 +159,8 @@ Action
    Reboot. Nothing clears the pending state within the boot. See
    :ref:`status-reboot-pending`.
 
-``shirudo: image state: Structure needs cleaning``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``<command>: image state: Structure needs cleaning``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Meaning
    The config PCR, the activation records and the mounted config
@@ -172,16 +184,17 @@ Action
    evidence. If other software extends the PCR, choose another config
    PCR, see :doc:`/operate/plan/hardening`.
 
-``image: waiting for another shirudo command to release the config operation lock``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``<command>: waiting for another shirudo command to release the config operation lock``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Meaning
    Every target command holds ``/var/lib/shirudo/config-update/lock``
    for its whole run. Your command waits for the one that holds it, and
-   prints this message after one second. After 30 seconds it gives up
-   with ``image: another shirudo command still holds the config
+   prints this message, prefixed with its own name, such as ``status``
+   or ``bpm upgrade``, after one second. After 30 seconds it gives up
+   with ``<command>: another shirudo command still holds the config
    operation lock /var/lib/shirudo/config-update/lock after 30 seconds``
-   and ``shirudo: image state: Resource temporarily unavailable``.
+   and ``<command>: image state: Resource temporarily unavailable``.
 
 Causes
    A long command runs, typically a timer service: a package update or
@@ -230,7 +243,7 @@ then what fails the check, and the command fails.
 
    target# REGISTRY_AUTH_FILE=/etc/shirudo/bpm/auth.json shirudo bpm tree sync
    /etc/shirudo/bpm/auth.json: link /etc/shirudo/bpm/auth.json, owner 65534: refusing a file another user could replace
-   bpm tree sync: Operation not permitted
+   bpm tree sync: publication_fetch failed: Operation not permitted
 
 Meaning
    A symbolic link on the path belongs to a user other than root and
@@ -295,8 +308,8 @@ need it. Nothing changed on the target unless the entry says otherwise.
 .. code-block:: console
 
    target# shirudo upatch load --expect-chain=0000000000000000000000000000000000000000000000000000000000000000 --report=- /mnt/shirudo-bundle/fixtures/shirudo-test-lifecycle.upatch
-   upatch load: pre-flight refused (category: tampered, message: chain_drift): live register c50b22ac27c5bb6a90ee5ff9b440fbbd5bb60b84a2aa7b395daec3f330886fcd is not the expected one; run status and pass the refreshed value
-   {"schema":1,"result":"failed","op":"upatch_load","phase":"pre_flight","errno":1,"errno_name":"EPERM","category":"tampered","message":"pre-flight check failed",...}
+   upatch load: pre-flight refused (category: tampered, message: chain_drift): live register c50b22ac27c5bb6a90ee5ff9b440fbbd5bb60b84a2aa7b395daec3f330886fcd is not the expected one
+   {"schema":1,"result":"failed","op":"upatch_load","phase":"pre_flight","errno":1,"errno_name":"EPERM","category":"tampered","message":"chain_drift",...}
 
 Meaning
    The live register is not the value you passed with
@@ -325,7 +338,7 @@ Action
 .. code-block:: console
 
    target# shirudo upatch load --expect-version-id=0000000000000000000000000000000000000000000000000000000000000000 --report=- /mnt/shirudo-bundle/fixtures/shirudo-test-lifecycle.upatch
-   upatch load: version mismatch, the operator expects 0000000000000000000000000000000000000000000000000000000000000000 and the target is 58b05ab35a2bcefaa649faf15f8c6be0211e24cea710450c1a29298c3b5c7de0; deploy a matching shirudo or pass --no-version-check
+   upatch load: version mismatch, the operator expects 0000000000000000000000000000000000000000000000000000000000000000 and the target is 58b05ab35a2bcefaa649faf15f8c6be0211e24cea710450c1a29298c3b5c7de0; deploy a matching shirudo
    {"schema":1,"result":"failed","op":"upatch_load","phase":"pre_flight","errno":1,"errno_name":"EPERM","category":"version_mismatch","message":"SHIRUDO_VERSION_ID mismatch (operator vs target)",...}
 
 Meaning
@@ -358,8 +371,8 @@ Action
 .. code-block:: console
 
    target# shirudo upatch load --report=- /mnt/shirudo-bundle/fixtures/shirudo-test-foreign.upatch
-   BPF_PROG_LOAD (signed loader): Required key not available
-   loader verifier log:
+   upatch: BPF_PROG_LOAD of the signed loader failed: Required key not available
+   upatch: verifier log of the signed loader:
    signature verification failed: -126
 
    {"schema":1,"result":"failed","op":"upatch_load","phase":"signed_loader_load","errno":126,"errno_name":"ENOKEY","category":"keyring_missing","message":"BPF_PROG_LOAD of signed loader failed",...}
@@ -392,7 +405,7 @@ Action
 
          operator$ shirudo keys --keys-dir=<keys-dir>
 
-   3. Compare the ``SPKI fingerprint`` of the operator's certificate
+   3. Compare the ``Fingerprint`` of the operator's certificate
       with the members of the target's ``Trusted set``. Sign with a
       trusted key, or see :doc:`/operate/maintain/keys` for how a key becomes
       trusted.
@@ -406,9 +419,9 @@ was built with.
 .. code-block:: console
 
    target# shirudo upatch unload --report=- /mnt/shirudo-bundle/fixtures/shirudo-test-basic-mismatch.unload.upatch
-   upatch unload: signed loader accepted, keyring 272801410, 165 instructions
-   upatch unload: payload_mismatch, the upatch loaded under 'shirudo-test-basic' is not what the directive expects; refused
-   upatch unload failed: name=shirudo-test-basic phase=pin category=payload_mismatch err=1 (Operation not permitted) message=loaded payload does not match directive
+   upatch unload: signed loader accepted, keyring 225748000, 165 instructions
+   upatch unload: refused (category: payload_mismatch): the upatch loaded under 'shirudo-test-basic' is not what the directive expects
+   upatch unload: shirudo-test-basic was not unloaded (phase: pin, category: payload_mismatch): loaded payload does not match directive
    {"schema":1,"result":"failed","op":"upatch_unload","phase":"pin","errno":1,"errno_name":"EPERM","category":"payload_mismatch","message":"loaded payload does not match directive",...}
 
 Meaning
@@ -444,10 +457,11 @@ trusted signing key.
 Meaning
    The kernel has no attach point where the upatch's metadata names one:
    a kprobe function, a module, or the binary of a uprobe. The journal
-   shows ``attach prog <n> (<kind> <target>): No such file or
-   directory``, or ``uprobe target verification failed
-   (attach_target_missing)``. Nothing stays loaded. ``upatch load`` exits
-   2 for this category.
+   shows ``upatch: cannot attach program <n> (<kind> <target>): No such
+   file or directory``, or ``upatch: uprobe target <path> cannot be
+   opened: No such file or directory`` and ``upatch: uprobe target
+   verification failed (attach_target_missing)``. Nothing stays loaded, and ``upatch load``
+   exits 1.
 
 Causes
    - The function does not exist in the running kernel, or its module is
@@ -482,8 +496,9 @@ Action
 
 Meaning
    The kernel rejected the payload, or the signed loader failed to load
-   it. The journal shows ``loader returned error: <n>`` and the loader's
-   runtime log, or ``BPF_PROG_TEST_RUN:`` with the error. The report
+   it. The journal shows ``upatch: the signed loader returned <n>`` and
+   the loader's runtime log, or ``upatch: BPF_PROG_TEST_RUN of the signed
+   loader failed`` with the error. The report
    carries the log in ``verifier_log``.
 
 Causes
@@ -511,6 +526,25 @@ Causes
 
 Action
    Boot a kernel that meets :doc:`/operate/plan/system-requirements`.
+
+``upatches_full``
+~~~~~~~~~~~~~~~~~
+
+Meaning
+   The target has 4096 upatches loaded, the most it holds, and the load
+   would add another. The command refused before it loaded or extended
+   anything: ``upatch load: 4096 upatches are loaded, the most a target
+   holds; refused, nothing loaded or extended``. ``bpm tree sync`` stops
+   at the operation, under ``upatch_install``.
+
+Causes
+   Loads without unloads, by hand or from a upatch tree that adds more
+   upatches than a node holds.
+
+Action
+   Unload a upatch the target no longer needs, or publish the delete
+   in the tree before the add. A signed config that names another tree
+   takes the node off the tree and unloads what it loaded.
 
 ``eventlog_full``
 ~~~~~~~~~~~~~~~~~
@@ -551,31 +585,54 @@ Meaning
    .. code-block:: console
 
       target# shirudo init --check-only
-      Pre-flight checks:
-        OK    root
-        OK    bpf_lsm_active
-        OK    bpffs_supported
-        OK    signed_loader_kernel_abi
-        OK    kernel_lsm_hooks
-        OK    module_signatures
-        OK    cert_on_disk
-        OK    cert_algorithm
-        OK    cert_kernel_support
-        OK    kernel_keyring
-        OK    embedded_loader
-        OK    tpm2_reachable: TCTI from the config: device:/dev/tpmrm0
-      12 of 12 passed
+      Pre-flight checks (13):
+        OK    the authenticated image settings load
+        OK    init runs as root
+        OK    the BPF LSM is active
+        OK    the kernel supports bpffs
+        OK    the kernel has the signed-loader interface
+        OK    the kernel has every LSM hook shirudo attaches to
+        OK    the kernel checks module signatures or loads none
+        OK    the primary certificate exists
+        OK    every trusted certificate holds an ML-DSA-87 key
+        OK    the kernel can parse every trusted certificate
+        OK    the kernel has keyrings and a .bpf keyring
+        OK    the embedded enforcement objects are present
+        OK    a TPM 2.0 answers: TCTI from the config: device:/dev/tpmrm0
+      Verdict:               OK
 
 Causes
-   The check names the requirement that is missing: root, the BPF LSM
-   in the kernel's active LSM list, bpffs, the signed-loader ABI, an
-   LSM hook only the kernel project patches add, module signatures in
-   a kernel that loads modules, the certificate and its algorithm, the
-   kernel keyring, the embedded loader or the TPM.
+   The check names the requirement that is missing: the authenticated
+   image settings, root, the BPF LSM in the kernel's active LSM list,
+   bpffs, the signed-loader ABI, an LSM hook only the kernel project
+   patches add, module signatures in a kernel that loads modules, the
+   certificate and its algorithm, the kernel keyring, the embedded loader
+   or the TPM.
 
 Action
    Fix the requirement, see :doc:`/operate/plan/system-requirements`, and
    reboot. :doc:`/operate/deploy/initialize` describes the init runs.
+
+``keys: <certificate> is <algorithm>; shirudo accepts only ML-DSA-87``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Meaning
+   A trusted set holds a certificate whose key is not ML-DSA-87: the
+   runtime image's ``keys/cert.der``, or a signer under ``keys/trusted``
+   of the config image. The whole set is refused. In the initrd ``init``
+   then fails with ``init: BPF keyring initialization failed: Key was
+   rejected by service`` before it enrolls a certificate, and the target
+   runs without enforcement. ``shirudo image update`` refuses such a
+   config and changes nothing.
+
+Causes
+   The image was built with a certificate that ``shirudo genkey`` did
+   not make, an RSA or ECDSA one or one of a smaller ML-DSA parameter
+   set.
+
+Action
+   Build the image again with ML-DSA-87 certificates only and boot it,
+   see :doc:`/operate/maintain/keys`.
 
 ``init: boot-restore failed; further changes and attestation remain blocked``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -591,11 +648,17 @@ Meaning
 Causes
    The archived upatch does not load on this kernel, typically after a
    kernel upgrade. The load failure before this message carries its
-   category. For an XDP upatch, a line ``XDP: attach <device>`` before
-   it names a device whose driver refused the program: a NIC added since
+   category. For an XDP upatch, a line ``xdp: the driver of <device>
+   refused the program`` before it names that device: a NIC added since
    the load, or a setting that survived the reboot, in the NIC's firmware
    or the hypervisor, such as LRO, header-data split or a device without
-   multi-buffer XDP.
+   multi-buffer XDP. A upatch whose uprobe target is gone, lies on a
+   file system the initrd does not mount, or is another build since a
+   package upgrade does not stop ``init``: the restore leaves it out,
+   see :ref:`status-degraded`. A uprobe target that cannot be read, for
+   another reason than those, stops it, and a line ``upatch: uprobe
+   target <path> ...`` before this message names the binary and what
+   the check found.
 
 Action
    A reboot restores the same archive and fails the same way.

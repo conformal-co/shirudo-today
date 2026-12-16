@@ -244,9 +244,10 @@ before it loads the new version, and pairs ``<x>.unload.upatch`` with
 artifact elsewhere is shipped but never loaded.
 
 ``bpm build`` compiles a ``.bpf.c`` as ``shirudo build`` does, see
-:doc:`/reference/cli/build`, but in the package directory. It finds
-libbpf's headers in ``./vendor/libbpf`` there, or in the operator
-package's ``/usr/share/shirudo/bpf/include``, and ``vmlinux.h`` at
+:doc:`/reference/cli/build`, but in the package directory. It takes
+libbpf's headers and shirudo's from the shirudo checkout the package
+directory lies in, or else from the operator package's
+``/usr/share/shirudo/bpf/include``, and ``vmlinux.h`` at
 ``--vmlinux``, then at ``./vmlinux.h`` and ``./vendor/linux/vmlinux.h``
 of the directory ``bpm build`` runs in, then of the package directory,
 then at the installed path. ``bpm build`` passes no extra compiler
@@ -389,7 +390,9 @@ and each target matches it against its own directory at every load:
      - a warning in the journal; the load goes on
 
 A file that appears in the directory after the load carries no label
-until the upatch is loaded again.
+until the upatch is loaded again, and neither does one that takes the
+place of a labeled file. ``status`` lists both under
+``BinariesCovered``, see :doc:`/operate/run/read-status`.
 
 A policy table opts the upatch into shirudo's shared task
 ``shirudo_task_policy`` and socket ``shirudo_sock_policy`` maps. The

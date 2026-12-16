@@ -10,6 +10,14 @@ scripts in `.github/scripts/`). Run them on the series before handing it
 over, and again on the commits a fixup or rebase rewrote. The
 `testing` skill covers running the tests and reading their results.
 
+When changing CI dependencies or references, check `.github/dependabot.yml`
+and add any uncovered manifest directory for a supported ecosystem.
+GitHub Actions dependency updates do not update container images named in
+workflow `container:` fields or `docker run` commands. For every new
+image reference, keep its readable tag and append `@sha256:<digest>`.
+Use the image index digest for a multi-architecture image. Refresh workflow
+digests manually from the registry.
+
 ## Where to run
 
 - `build-commits.sh` checks out each commit in the checkout it runs in
@@ -35,7 +43,7 @@ range=origin/main..HEAD
 .github/scripts/check-dco.sh $range
 for c in $(git rev-list --reverse $range); do
 	git checkout -q --detach "$c" &&
-	.github/scripts/check-coccinelle.sh || break
+	make coccinelle || break
 done
 ```
 
@@ -105,8 +113,9 @@ is a security bug, as the `security-audit` skill has it; the `proofs`
 skill says how to fix one.
 
 The clang and TSan legs of the `Sanitizers` workflow also run only after
-a push to main, and the `AFL++` workflow only every night, so the clang
-and TSan runs above are the only ones a series gets before it lands.
+a push to main, and the `afl-fuzz` workflow only every night, so the
+clang and TSan runs above are the only ones a series gets before it
+lands.
 
 ## Fixing a commit of the series
 

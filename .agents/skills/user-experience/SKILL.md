@@ -47,7 +47,7 @@ printf("  %-22s %u bytes\n", "Length:", len);        /* in a section */
   their colon inside the padding, as in `builtin-status.c`,
   `builtin-upatch.c`, `util/upatch_maps.c`, `builtin-keys.c` and
   `util/image_runtime.c`. A label is sentence case and keeps acronyms as
-  written: "Payload sha256:", "SPKI fingerprint:", "TPM:".
+  written: "Payload sha256:", "Version ID:", "TPM:".
 - A section heading is sentence case and ends in a colon, after a blank
   line. A section that lists items carries their count: "Loaded upatches
   (1):", "Pinned maps (2):", "Members (3):". A section that groups the
@@ -58,23 +58,27 @@ printf("  %-22s %u bytes\n", "Length:", len);        /* in a section */
 - A table is indented two spaces, its first column `%-*s` as wide as the
   longest name and at least `NAME_COLUMN_MIN` (`util/format.h`), two
   spaces between columns, and a header row in upper case: NAME, LOADED,
-  TYPE, KIND, PAYLOAD in `upatch list`; NAME, LOCATION, MAPS, MISSED,
-  STATUS, AGE in `status`; UPATCH, MAP, TYPE in `upatch map`;
-  TYPE, STATUS, DETAIL for conditions; NAME, VERSION, SOURCE in
-  `bpm list`. The header row is printed only above rows; with none, the
-  heading takes `  none`.
+  ARCHIVED, TYPE, KIND, PAYLOAD in `upatch list`; NAME, LOCATION, MAPS,
+  MISSED, AGE in `status`; UPATCH, MAP, TYPE, MAX ENTRIES in
+  `upatch map`; TYPE, STATUS, DETAIL for conditions; NAME, VERSION,
+  SOURCE in `bpm list`. The header row is printed only above rows; with
+  none, the heading takes `  none`.
 - A checklist line is `  OK    text`, `  FAIL  text` or `  NOTE  text`:
   upper case, the text at column 8. `say()` and `note()` in
   `util/attest.c` write them for `attest verify` and `attest challenge`,
   `print_preflight()` in `builtin-init.c` for `init --check-only`. The
-  last line is `verdict: ok` or `verdict: fail`.
+  checklist ends in the label `Verdict:` with `OK` or `FAIL`, in
+  capitals as the marks above it; what the command made, as the path
+  and the credential of `attest challenge`, follows the verdict.
 - `status` folds a section whose condition is OK unless `--show-full` is
   given, and its last line names every section it folded. A section
   that is long and usually healthy folds the same way.
 - Values are lower case words (`yes`, `no`, `load`, `unload`, `bpf`),
   digests full lower-case hex; a table column may cut a digest to 16
-  digits and `..`. Condition statuses (`OK`, `WARN`, `ALERT`) and the
-  checklist marks are the upper-case exceptions, in text and JSON alike.
+  digits and `..`. Condition statuses (`OK`, `WARN`, `ALERT`) are the
+  upper-case exception in text and JSON alike, and the checklist marks
+  and verdict in text alone: their JSON values are `ok`, `fail` and
+  `note`.
 - shirudo and upatch stay lower case in output as in prose, at the start
   of a line too, and so does any name the command prints. Text that comes
   from outside, a name from a file or a registry's error body, goes out
@@ -95,8 +99,8 @@ text, the same column header in tables and the matching JSON key.
   `upatch list`.
 - A value keeps its meaning under its name everywhere: "Fingerprint:"
   and `fingerprint` are the SHA-256 of a certificate's SPKI, the value
-  `bpm key fingerprint` prints, and "Certificate sha256:" and
-  `cert_sha256` the SHA-256 of its DER.
+  `bpm key fingerprint` prints, and `cert_sha256`, in JSON alone, the
+  SHA-256 of its DER.
 - Before naming a field, look it up in [fields.md](fields.md) and grep
   for it: `git grep -n '"<key>"' -- '*.c'` and
   `git grep -n '"<Label>:"' -- '*.c'`. A field shown for the first time
@@ -106,11 +110,13 @@ text, the same column header in tables and the matching JSON key.
 
 These commands take `--json`: `status`, `init --check-only`,
 `keys`, `upatch list`, `upatch info`, `upatch get`, `upatch map`,
-`attest verify`, `attest predict`, `image status`, `bpm list`,
-`bpm key list`, `bpm config register list` and `bpm info data`.
+`attest verify`, `attest challenge`, `attest predict`, `image status`,
+`bpm list`, `bpm key list`, `bpm config register list`,
+`bpm info data` and `version`.
 `upatch map --json=<path>` appends to a file. An operation writes its
 report with `--report=<path>`: `upatch load`, `unload` and `reconcile`
-through `util/report.c`, `-` for standard output, and `bpm tree sync`.
+through `util/report.c`, `-` for standard output, and `bpm tree sync`
+with the same first fields, on failure too.
 A command that prints a report people read and gains a JSON form takes
 `--json`.
 
@@ -174,10 +180,11 @@ in the message itself.
 - `pr_audit()` records a change of state, one line per change, in the
   same sentence form ("upatch load: %s loaded, %u programs, keyring %d").
 - A usage error reads `<command>: <what is wrong>` and the command
-  returns `EXIT_USAGE`. Say what the command takes: "takes <file.upatch>",
-  "takes <package-file> and <repository>", "unexpected argument '%s'",
-  "--all goes with upatches alone". `opt_next()` already says
-  "unknown option", "takes a value", "takes no value", "given twice".
+  returns `EXIT_USAGE`. Say what the command takes, as its usage line
+  names it: "takes <file>", "takes <file.bee> and <repository>",
+  "unexpected argument '%s'", "--all goes with upatches alone".
+  `opt_next()` already says "unknown option", "takes a value", "takes
+  no value", "given twice".
 
 ## Options
 
@@ -239,7 +246,9 @@ the usage lines, the summary, the sections, then the footer.
 ## Exit statuses and failure categories
 
 0 is success, 1 a refusal or failure, `EXIT_USAGE` (2) a usage error,
-127 a `shirudo-build` helper that cannot run. `upatch load`, `unload`
+127 a `shirudo-build` helper that cannot run. `attest enroll` alone
+also exits with 3 for a failure a retry meets again, which
+`shirudo-enroll.service` does not restart on. `upatch load`, `unload`
 and `reconcile` also name a phase and a category in their report.
 `Documentation/reference/failure-categories.rst` is the home of the
 categories and of the exit statuses of every command; each page under

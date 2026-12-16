@@ -77,8 +77,8 @@ Exit status
      - The configuration was printed and is valid.
    * - 1
      - ``/etc/shirudo/shirudo.conf`` exists and cannot be loaded, or the
-       printed ``map_export`` or ``tls.classical_hosts`` settings are
-       invalid. In the second case the configuration is still printed.
+       printed ``map_export``, ``enroll`` or ``tls.classical_hosts``
+       settings are invalid. In the second case the configuration is still printed.
    * - 2
      - An option or an argument: ``config`` takes none.
 
@@ -127,7 +127,8 @@ The command prints:
    # env var overrides this in turn.
    tpm.tcti = device:/dev/tpmrm0  # from runtime image
 
-   # Exact DNS hosts that may use classical TLS key exchange.
+   # Exact DNS hosts that may use classical TLS key exchange,
+   # on P-384, P-521 or X25519.
    # Targets honor this only from the immutable runtime image;
    # operators use the root-managed /etc/shirudo/shirudo.conf.
    # Leave empty for hybrid-only TLS.
@@ -140,12 +141,22 @@ The command prints:
    # /etc/shirudo/map-export.env for the systemd service.
    map_export.json_path =
    map_export.otel_endpoint =
-   map_export.tenant_id = config-boot-keys
    map_export.otel_insecure = false
    map_export.otel_retries = 3
    map_export.s3_uri =
    map_export.log_record_max_bytes = 1048576
    map_export.otlp_max_bytes = 4194304
+
+   # Self-enrollment of the attestation key through an
+   # enrollment service. An empty URL leaves it off. The provider
+   # is aws or tpm, and the CA file is the service's trust anchor.
+   enroll.url =
+   enroll.provider =
+   enroll.ca_file =
+
+   # The file of the token the backend's services know the
+   # tenant by. Empty sends none.
+   tenant.token_file =
 
 Related
 -------

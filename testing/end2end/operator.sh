@@ -105,16 +105,24 @@ publish_cve() {
 		>"$W/cve-payload"
 }
 
-# The jars of t9113, built here because javac is here: the agent of the
-# java-base64 shield, which the host signs into its package, and the
-# program that shows whether a JVM runs it.
+# The jars of t9113, built here because javac is here: the agents of the
+# java-base64 and java-pqc-tls shields, which the host signs into their
+# packages, and the programs that show whether a JVM runs them. The
+# java-pqc-tls build takes BouncyCastle and ASM from Maven Central, at
+# the digests its libs.sha256 pins, unless the checkout holds them in
+# upatches/java-pqc-tls/target/libs, as it does in the CI suite.
 build_shield_jars() {
-	say "build the java-base64 agent and badDecoder"
+	say "build the java-base64 and java-pqc-tls agents and the test programs"
 	"$REPO/upatches/java-base64/build.sh" --jar-only
+	"$REPO/upatches/java-pqc-tls/fetch-libs.sh"
+	"$REPO/upatches/java-pqc-tls/build.sh" --jar-only
 	"$REPO/upatches/test/build.sh"
 	mkdir -p "$W/shield"
 	cp "$REPO/upatches/java-base64/java-base64.jar" \
-		"$REPO/upatches/test/badDecoder.jar" "$W/shield/"
+		"$REPO/upatches/java-pqc-tls/java-pqc-tls.jar" \
+		"$REPO/upatches/test/badDecoder.jar" \
+		"$REPO/upatches/test/pqcTlsProbe.jar" \
+		"$REPO/upatches/test/pqcTlsServer.jar" "$W/shield/"
 }
 
 publish() {
@@ -155,7 +163,7 @@ verify() {
 		cat "$W/verify.out" >&2
 		die "the evidence does not verify"
 	}
-	grep -qx 'verdict: ok' "$W/verify.out" || die "the evidence does not verify"
+	grep -qx 'Verdict: *OK' "$W/verify.out" || die "the evidence does not verify"
 	say "the target loaded what was published"
 	# The records replay to the register the TPM certified, so the last load
 	# and tree operation they name are the target's.

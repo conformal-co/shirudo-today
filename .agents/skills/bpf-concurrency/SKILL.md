@@ -63,7 +63,7 @@ instances and `uretprobe` and `uretprobe.multi` returns beyond the
 task's 64, so a detector can miss what it looks for; on a target,
 `shirudo status` (`MISSED`, `missed_runs`) and `shirudo upatch get`
 show the skips the kernel counts, and `-` or `null` for the uprobe
-kinds, whose skips it does not count. Refuse an
+kinds, `usdt` among them, whose skips it does not count. Refuse an
 operation in an `lsm` program wherever a hook covers it, and in
 `fmod_ret` only where none does: a skipped `fmod_ret` run lets the
 call through, and a task can arrange the skip.
@@ -79,8 +79,8 @@ compiler inlined. `pitfalls.rst` explains each.
 ## 5. Check
 
 ```sh
-.github/scripts/check-coccinelle.sh bpf_cas_unchecked bpf_check_then_insert \
-	bpf_map_rmw bpf_map_use_after_delete bpf_publish bpf_user_double_fetch
+make coccinelle COCCI_RULES="bpf_cas_unchecked bpf_check_then_insert \
+	bpf_map_rmw bpf_map_use_after_delete bpf_publish bpf_user_double_fetch"
 ```
 
 The `bpf-coccinelle` skill shows how to run them on files the tree does

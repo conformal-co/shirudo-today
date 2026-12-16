@@ -63,7 +63,7 @@ Boot the test VM
    image, and only a process started from that image has shirudo's runtime
    authority. The plain ``shirudo`` in the VM, ``/usr/local/bin/shirudo``,
    is the same binary outside the runtime image. Every command of it that
-   reads shirudo's state stops with ``shirudo: image state: Permission
+   reads shirudo's state stops with ``<command>: image state: Permission
    denied``.
 
 Get the upatch into the VM
@@ -106,11 +106,11 @@ Load and observe it
 
       target# shirudo-runtime upatch list
 
-8. Show where the upatch attached, its program source lines and its maps:
+8. Show where the upatch attached, its maps and its program source lines:
 
    .. code-block:: console
 
-      target# shirudo-runtime upatch get <name>
+      target# shirudo-runtime upatch get <name> --source
 
    ``<name>`` is the upatch name, which ``shirudo upatch info`` shows on
    the operator host.
@@ -120,14 +120,13 @@ Load and observe it
 
    .. code-block:: console
 
-      target# shirudo-runtime upatch map <name> <map> --peek
+      target# shirudo-runtime upatch map <name> <map>
 
-   ``shirudo-runtime upatch map <name>`` lists the upatch's maps. A map
-   with a serializer is rendered by it, and ``--peek`` asks the serializer
-   to leave the records for the exporter. Add ``--json`` to see what the
-   map's decoder returns. For a map without a decoder, ``--json`` fails
-   with ``upatch map: <name>/<map> has no decoder, and --json writes what
-   a decoder returns``.
+   ``shirudo-runtime upatch map <name>`` lists the upatch's maps. The
+   command shows what the map's decoder returns, or the map as read when
+   it has none; ``--raw`` shows it as read either way. A map with a
+   serializer is read through it, which leaves the records for the
+   exporter. Add ``--json`` for the same as one JSON line.
 
 Unload it
 ---------

@@ -53,6 +53,8 @@ shirudo.keepalive_latest
    - Same columns as keepalive, minus quote, plus order_key.
 
    :ak_name: Node identity; the sort key.
+   :tenant: The tenant checked_mv filed the newest record under: the one the
+      key enrolled into, empty for a key that has not enrolled.
    :order_key: reset_count << 40 \| clock. Highest wins.
    :received: When the backend received the record, or a copy of it. Retention
       counts from it. Freshness (check 2) does not: it reads newest_received
@@ -80,8 +82,8 @@ shirudo.keepalive_latest
    :image_root: Verity root of the image. When it matches the SBOM's root the binding
       is verified.
    :verdict: The node's own overall verdict. Check 3 requires ok.
-   :cond: Condition pairs, two bits each. Check 3 requires the low seven pairs
-      to read 0x1555 (all OK).
+   :cond: Condition pairs, two bits each. Check 3 requires the low eight pairs
+      to read 0x5555 (all OK).
    :flags: Bits 0–3 are faults and fail check 3 (bit 2: outcomes file damaged,
       bit 3: tamper counters unreadable). Bit 4: sync in progress. Bit 5:
       snapshot unsettled.

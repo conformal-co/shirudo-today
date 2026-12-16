@@ -75,7 +75,7 @@ each harness includes, and all of them after a change to `proof.h`, `run.sh` or 
 gigabytes is one to reshape, not to wait for.
 
 CI splits `proofs.list` into eight shards and runs each proof alone
-under the 6 GB and 60 minutes `.github/scripts/proofs.sh` caps it at;
+under the 14 GB and 60 minutes `.github/scripts/proofs.sh` caps it at;
 a proof added there has to fit both. It leaves out the proofs
 `testing/proofs/cbmc/ci-skip.list` names, each with why, which no run
 checks unless a developer starts it: run one by hand after a change to
@@ -85,7 +85,8 @@ job log and leaves it in the `cbmc-logs-<k>` artifact. `proofs.sh`
 pins CBMC 5.95.1 and elan, and Lean is the release `lean-toolchain`
 names; `proofs.sh install-cbmc` unpacks the same CBMC into `build/cbmc`
 without root, and `proofs.sh install-headers` installs with `sudo` on
-Ubuntu the headers of libcurl, OpenSSL and zlib the harnesses include.
+Ubuntu the headers of libcurl, OpenSSL, tpm2-tss and zlib the harnesses
+include.
 
 `run.sh -r` proves nothing. It has CBMC look for an input that reaches
 each assertion the harness files state and fails on one that none
