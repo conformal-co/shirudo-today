@@ -19,7 +19,7 @@
 
 #include "chain.h"
 #include "hex.h"
-#include "java_agent.h"
+#include "runtime_agent.h"
 #include "keyring.h"
 #include "keys.h"
 #include "malloc.h"
@@ -45,12 +45,12 @@ int upatch_payload_digest(const struct upatch *u,
 			upatch_data(u), u->hdr.data_len, out);
 }
 
-static bool java_sections_complete(const struct upatch *u)
+static bool runtime_sections_complete(const struct upatch *u)
 {
 	__u32 len;
 
-	if (u->hdr.type != UPATCH_TYPE_JAVA ||
-	    upatch_signed_type(u) != UPATCH_TYPE_JAVA || !upatch_name_signed(u))
+	if (!upatch_type_runtime(u->hdr.type) ||
+	    upatch_signed_type(u) != u->hdr.type || !upatch_name_signed(u))
 		return false;
 	if (upatch_is_unload(u))
 		return upatch_signed_unload_payload(u);
@@ -106,7 +106,7 @@ int upatch_loader_verify(const struct upatch *u, __u8 signer[32])
 			      upatch_data(u), u->hdr.data_len, signer);
 }
 
-static int java_signature_verify(const struct upatch *u)
+static int runtime_signature_verify(const struct upatch *u)
 {
 	return trusted_verify(u, upatch_data(u), u->hdr.data_len, NULL, 0,
 			      NULL);
@@ -114,8 +114,9 @@ static int java_signature_verify(const struct upatch *u)
 #else
 /*
  * The kernel trusts a BPF signer only through the .bpf keyring, so a
- * Java signer has to be there too. Activation already refuses a set the
- * ring does not hold; this keeps the Java check from resting on that.
+ * runtime upatch's signer has to be there too. Activation already refuses
+ * a set the ring does not hold; this keeps the runtime check from resting
+ * on that.
  */
 static int signer_enrolled(const struct trusted_set *set,
 			   const __u8 fingerprint[32])
@@ -140,7 +141,7 @@ static int signer_enrolled(const struct trusted_set *set,
 	return ret ? 0 : -EKEYREJECTED;
 }
 
-static int java_signature_verify(const struct upatch *u)
+static int runtime_signature_verify(const struct upatch *u)
 {
 	struct trusted_set *set;
 	__u8 signer[32];
@@ -164,19 +165,19 @@ static int java_signature_verify(const struct upatch *u)
 }
 #endif
 
-int java_upatch_verify(const struct upatch *u)
+int runtime_upatch_verify(const struct upatch *u)
 {
 	__u8 digest[UPATCH_PAYLOAD_HASH_LEN];
 	int ret;
 
-	if (!java_sections_complete(u))
+	if (!runtime_sections_complete(u))
 		return -EBADMSG;
 	ret = upatch_payload_digest(u, digest);
 	if (ret)
 		return ret;
 	if (memneq_explicit(digest, u->hdr.payload_sha256, sizeof(digest)))
 		return -EBADMSG;
-	return java_signature_verify(u);
+	return runtime_signature_verify(u);
 }
 
 int upatch_verify_fd(int fd, const __u8 payload[UPATCH_PAYLOAD_HASH_LEN],
@@ -265,6 +266,22 @@ static int xdp_upatch_complete(const char *name, const struct prog_spec *specs,
 	return found == nr_attach - nr_xdp;
 }
 
+/*
+ * The links of a uprobe bound to a file's content come and go with the
+ * files, none included, so its program pin is what cannot be missing.
+ */
+static int uprobe_prog_pinned(const char *name, __u32 index)
+{
+	char pin[PATH_MAX];
+	struct stat st;
+
+	if (upatch_uprobe_prog_pin(pin, sizeof(pin), name, index))
+		return -ENAMETOOLONG;
+	if (stat(pin, &st))
+		return errno == ENOENT ? 0 : -errno;
+	return 1;
+}
+
 static int links_complete_specs(const char *name,
 				const struct prog_spec *specs, __u32 nr_progs)
 {
@@ -274,6 +291,12 @@ static int links_complete_specs(const char *name,
 	int ret;
 
 	for (i = 0; i < nr_progs; i++) {
+		if (specs[i].file_bound) {
+			ret = uprobe_prog_pinned(name, i);
+			if (ret != 1)
+				return ret;
+			continue;
+		}
 		if (specs[i].role == UPATCH_PROG_ROLE_ATTACH)
 			nr_attach++;
 		if (specs[i].kind == UPATCH_ATTACH_XDP)
@@ -385,7 +408,7 @@ int upatch_loaded_payload(const char *name,
 {
 	if (!upatch_pin_payload(name, payload))
 		return 0;
-	return java_agent_payload(name, payload);
+	return runtime_agent_payload(name, payload);
 }
 
 int upatch_loaded_as(const char *name, __u32 type,
@@ -394,8 +417,8 @@ int upatch_loaded_as(const char *name, __u32 type,
 	__u8 loaded[UPATCH_PAYLOAD_HASH_LEN];
 	int ret;
 
-	ret = type == UPATCH_TYPE_JAVA ? java_agent_payload(name, loaded) :
-					 upatch_pin_payload(name, loaded);
+	ret = upatch_type_runtime(type) ? runtime_agent_payload(name, loaded) :
+					  upatch_pin_payload(name, loaded);
 	if (ret == -ENOENT || ret == -ENODATA || ret == -ESTALE)
 		return 0;
 	if (ret)

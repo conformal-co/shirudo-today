@@ -77,13 +77,24 @@ what is present on the machine, never by separate builds:
   load, emits TPM-signed evidence on request
   (`shirudo attest`) and is agentless: no daemon, no listening socket,
   every operation is a one-shot CLI invocation run locally, by systemd
-  when udev reports a new network device (`upatch reconcile`), by the
+  when udev reports a new network device or on its timer (`upatch
+  reconcile`, which also attaches a uprobe bound to a file's signed
+  SHA-256 to the matching files in container roots), by the
   systemd timers that pull packages (`bpm repo update`, `bpm upgrade`,
   `bpm tree sync`, which first asks a tree service which tree it
   follows when the signed config names one) and export status (OTLP),
   or by the unit that enrolls the attestation key at boot
   (`attest enroll`). The operator verifies that
   evidence offline (`shirudo attest verify`, `shirudo attest predict`).
+
+Besides BPF upatches (type 1 of the `.upatch` format), a target loads
+Java agents and runtime patches for Python, Node.js and PHP (types 2 to
+5): signed files that `upatch load` installs and `init` restores under
+`/run/shirudo-java` and `/run/shirudo-runtime`, where the language
+runtime or its loader picks them up
+(`Documentation/upatches/write/runtime-patches.rst`). The loaders and
+patches themselves are packages and live in the shirudo-shields
+repository, not here. No other language has a type.
 
 Delivery is pull-based: the operator publishes to an OCI registry, the
 target fetches and verifies. shirudo has no push transport, no SSH
@@ -109,7 +120,7 @@ change, and a check of whether a reported issue is real, follow the
 | `Documentation/concepts/` | The concepts and the background mechanisms shirudo builds on (BPF, CO-RE, BPF signing, the BPF LSM, BPF trampolines with `fentry`, `fexit` and `fmod_ret`, keyrings, xattrs, dm-verity, initrd, boot, TPM, post-quantum cryptography, OCI, OpenTelemetry, LuaJIT) and the glossary. |
 | `Documentation/start/` | Quickstart, installation and short guides. |
 | `Documentation/operate/` | Operator how-tos: system requirements, deployment, boot integration, keys, attestation, reading status, telemetry, upgrades, recovery, troubleshooting, incident response, hardening. `operate/backend/` describes the example backend of `tools/backend/`: its ClickHouse tables, node status and exposure, the jobs that load it, and `tools/xtop`. |
-| `Documentation/upatches/` | Authoring and shipping upatches: attach kinds, maps and serializers, decoders, the Beefile, publishing, debugging a failed load. |
+| `Documentation/upatches/` | Authoring and shipping upatches: attach kinds, maps and serializers, decoders, Java agents and runtime patches, the Beefile, publishing, debugging a failed load. |
 | `Documentation/reference/` | Every command (`reference/cli/`), the formats (`reference/formats/`, including the `.upatch` container), the settings (`configuration.rst`), the eventlog, failure categories and exit status, files, units, environment variables, the cheat sheet. |
 | `Documentation/contribute/` | Developer guide, test tiers and the test VM (read `testing.rst` before adding or moving a test), test coverage, the kernel coding style, commits and sign-off (read `contributing.rst` before crafting a commit), and the documentation style guide `writing-docs.rst`. |
 | `.agents/skills/` | Skills for coding agents in the `SKILL.md` format of agentskills.io, which Codex reads there and Claude Code through the `.claude/skills` link, each a `SKILL.md` with the reference files it links beside it: `coding` writes C in the tree's style and grows `util/`, `commits` writes commit messages and shapes a series, `shell` writes POSIX shell for dash, `testing` runs the test tiers and the test VM, `unit-tests`, `functional-tests` and `end2end-tests` write a test in each tier, `pre-submit` the checks CI runs on a series, `upatch` writes for the target's preemption model and a low cost, builds, packages and publishes a upatch, `bpf-concurrency` checks upatch code whose runs share state, `bpf-coccinelle` runs and extends the Coccinelle rules for it, `docs` finds and checks the pages a change touches, `fuzz-target` adds a libFuzzer target for a parser, `user-experience` keeps command output, JSON, messages, options and help consistent across commands, `writing` keeps the prose of pages, commit messages, comments and help plain and free of generated-text patterns, `proofs` runs and writes the CBMC and Lean 4 proofs, `kernel` moves the bpf-next pin and carries, rebases and drops kernel patches, `security-audit` audits the tree against the threat model, and the threat model and the proofs against the tree. |
@@ -329,6 +340,15 @@ one usually still compiles and passes tests.
   verified commit, not just `uname`, to identify the tested kernel. No
   legacy-kernel fallback paths; a missing kernel feature fails the build
   or the load. x86-64, arm64 and riscv64 are the supported architectures.
+
+  This holds for the core: the LSM, its loaders and the binary. The
+  stock-kernel profile (`Documentation/operate/plan/stock-kernels.rst`)
+  and the upatches for released kernels reach further. `shirudo build`
+  runs the clang fixed at build time, or the one `CLANG=` names by its
+  absolute path, release 18 or later, the first to know `-mcpu=v4`; an
+  upatch that uses load-acquire or store-release takes clang 23. An
+  upatch may carry a fallback for a kernel it targets; only an upatch
+  carries one, never the core.
 - **BPF is CO-RE, built for instruction set v4.** Hard-coded struct
   offsets sign fine and fail on the wrong kernel (`verifier_rejected`).
   Every `clang -target bpf` in the tree passes `-mcpu=v4`, not

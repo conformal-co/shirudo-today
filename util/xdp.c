@@ -677,6 +677,7 @@ const char *xdp_uncovered_reason(__u32 attached, int features_err,
 	return "not attached";
 }
 
+#ifndef CONFIG_STOCK_KERNEL
 /* The initial network namespace's cookie, NET_NS_INIT_ID in linux/nsfs.h. */
 #define NET_NS_INIT_COOKIE	7ULL
 
@@ -700,6 +701,7 @@ int netns_initial(void)
 		return ret;
 	return cookie == NET_NS_INIT_COOKIE ? 0 : -EXDEV;
 }
+#endif /* !CONFIG_STOCK_KERNEL */
 
 static int device_compare(const void *a, const void *b)
 {

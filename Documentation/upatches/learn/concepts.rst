@@ -228,8 +228,11 @@ file, the eventlog record and the target of its unload directive.
        why.
    * - map
      - At most 15 characters. The kernel keeps 15 characters of a map
-       name, and decoders and serializers name their map in a 16-byte
-       field. ``shirudo_ser`` is reserved for serializer output.
+       name, a load pins the map under the name the kernel kept, and
+       decoders and serializers name their map in a 16-byte field. The
+       build refuses a longer name, except for the shared policy maps of
+       :src:`bpf/lib/policy.h`. ``shirudo_ser`` is reserved for serializer
+       output.
    * - serializer
      - ``shirudo_serialize__<map>`` in ``SEC("syscall")``, one per map.
    * - test-run program

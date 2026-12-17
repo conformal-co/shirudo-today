@@ -45,15 +45,15 @@ int upatch_loader_verify(const struct upatch *u, __u8 signer[32]);
 #endif
 
 /*
- * What the kernel checks of a BPF upatch, checked in userspace for a Java
- * one, which has no loader: the signed type and name, the section its
- * direction needs, the payload digest, and the signature over the data
- * under a certificate of the runtime's set that the .bpf keyring still
- * holds. -EBADMSG for a malformed or mismatched upatch, -EKEYREJECTED
- * for a signature no such certificate made, or another negative errno
- * when the check could not run.
+ * What the kernel checks of a BPF upatch, checked in userspace for a
+ * runtime one, Java or a runtime patch, which has no loader: the signed
+ * type and name, the section its direction needs, the payload digest,
+ * and the signature over the data under a certificate of the runtime's
+ * set that the .bpf keyring still holds. -EBADMSG for a malformed or
+ * mismatched upatch, -EKEYREJECTED for a signature no such certificate
+ * made, or another negative errno when the check could not run.
  */
-int java_upatch_verify(const struct upatch *u) __must_check;
+int runtime_upatch_verify(const struct upatch *u) __must_check;
 
 /*
  * 0 with the artifact open in *out, -ESTALE when it is not what payload
@@ -99,9 +99,9 @@ struct measured_set;
 
 /*
  * The payload loaded under name: the one its pins record, else the
- * archived one of a Java upatch whose jar is installed as archived.
- * -ENOENT when neither, -ESTALE for a Java load whose jar is missing or
- * another, or another negative errno when that cannot be told.
+ * archived one of a runtime upatch whose file is installed as archived.
+ * -ENOENT when neither, -ESTALE for a runtime load whose file is missing
+ * or another, or another negative errno when that cannot be told.
  */
 int upatch_loaded_payload(const char *name,
 			  __u8 payload[UPATCH_PAYLOAD_HASH_LEN]) __must_check;
@@ -124,7 +124,7 @@ int upatch_archived_as(const char *name,
 
 /*
  * The upatches the set holds that do not run: no pin directory, and for a
- * Java one no jar installed as archived; a BPF one is detached with no
+ * runtime one no file installed as archived; a BPF one is detached with no
  * unload of record, which only a task with runtime authority does. cb runs
  * for each; the number found, or -errno when a pin cannot be looked up.
  */

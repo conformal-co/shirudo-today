@@ -166,6 +166,62 @@ static void loaded_needs_the_first_link_or_a_program(void)
 	EXPECT_TRUE(upatch_pins_loaded(&pins));
 }
 
+#define FILE_ID	"000102030405060708090a0b0c0d0e0f"
+
+static void uprobe_program_pin_says_loaded_and_file_pins_count(void)
+{
+	static const char * const ignored[] = {
+		"uprobe_prog_", "uprobe_prog_01", "uprobe_prog_x", "uprobe_file_",
+		"uprobe_file_1", "uprobe_file_1_", "uprobe_file_1_00",
+		"uprobe_file_01_" FILE_ID, "uprobe_file__" FILE_ID,
+		"uprobe_file_1_" FILE_ID "0", "uprobe_file_x_" FILE_ID,
+	};
+	struct upatch_pins pins = {};
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(ignored); i++)
+		upatch_pins_note(&pins, ignored[i]);
+	EXPECT_UEQ(pins.nr_uprobe_progs, 0);
+	EXPECT_UEQ(pins.nr_uprobe_files, 0);
+	/* A link without the program that owns it keeps nothing loaded. */
+	upatch_pins_note(&pins, "uprobe_file_2_" FILE_ID);
+	EXPECT_UEQ(pins.nr_uprobe_files, 1);
+	EXPECT_FALSE(upatch_pins_loaded(&pins));
+	upatch_pins_note(&pins, "uprobe_prog_5");
+	upatch_pins_note(&pins, "uprobe_prog_2");
+	EXPECT_UEQ(pins.nr_uprobe_progs, 2);
+	EXPECT_UEQ(pins.first_uprobe_prog, 2);
+	EXPECT_TRUE(upatch_pins_loaded(&pins));
+	EXPECT_TRUE(upatch_pins_complete(&pins, 0));
+}
+
+static void uprobe_file_pin_is_named_for_program_and_file(void)
+{
+	struct uprobe_file_id id, back;
+	struct upatch_pins pins = {};
+	char pin[PATH_MAX];
+	const char *entry;
+	size_t i;
+
+	for (i = 0; i < sizeof(id.bytes); i++)
+		id.bytes[i] = (__u8)i;
+	ASSERT_EQ(upatch_uprobe_file_pin(pin, sizeof(pin), "fw", 3, &id), 0);
+	entry = strrchr(pin, '/');
+	ASSERT_TRUE(entry);
+	EXPECT_STREQ(entry + 1, "uprobe_file_3_" FILE_ID);
+	upatch_pins_note(&pins, entry + 1);
+	EXPECT_UEQ(pins.nr_uprobe_files, 1);
+	memset(&back, 0, sizeof(back));
+	ASSERT_EQ(upatch_uprobe_file_id(pin, &back), 0);
+	EXPECT_EQ(memcmp(&back, &id, sizeof(id)), 0);
+	EXPECT_EQ(upatch_uprobe_file_id("/x/uprobe_prog_3", &back), -EINVAL);
+	EXPECT_EQ(upatch_uprobe_file_id("/x/uprobe_file_3_zz", &back), -EINVAL);
+	ASSERT_EQ(upatch_uprobe_prog_pin(pin, sizeof(pin), "fw", 3), 0);
+	entry = strrchr(pin, '/');
+	ASSERT_TRUE(entry);
+	EXPECT_STREQ(entry + 1, "uprobe_prog_3");
+}
+
 static void complete_means_every_link(void)
 {
 	struct upatch_pins pins = {};
@@ -457,6 +513,8 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(names_are_parsed_strictly),
 	UNIT_CASE(lowest_index_is_kept_in_any_order),
 	UNIT_CASE(loaded_needs_the_first_link_or_a_program),
+	UNIT_CASE(uprobe_program_pin_says_loaded_and_file_pins_count),
+	UNIT_CASE(uprobe_file_pin_is_named_for_program_and_file),
 	UNIT_CASE(complete_means_every_link),
 	UNIT_CASE(absent_upatch_has_no_pins),
 	UNIT_CASE(xdp_program_pins_have_one_name),

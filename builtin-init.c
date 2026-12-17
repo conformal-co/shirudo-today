@@ -42,7 +42,7 @@
 #include "util/identity.h"
 #include "util/initrd.h"
 #include "util/io.h"
-#include "util/java_agent.h"
+#include "util/runtime_agent.h"
 #include "util/image_config.h"
 #include "util/image_guards.h"
 #include "util/image_runtime.h"
@@ -1024,18 +1024,19 @@ static int init_lsm(void)
 #define HEXLEN(n)	((n) * 2 + 1)
 
 /*
- * A Java upatch is in place when its jar is the archived one. Once the
- * register was bound this boot a missing or other jar is refused, as a
- * BPF upatch without its pins is: JVMs may have started without the agent
- * meanwhile, which writing the jar again would hide.
+ * A runtime upatch is in place when its file is the archived one. Once
+ * the register was bound this boot a missing or other file is refused, as
+ * a BPF upatch without its pins is: JVMs and other runtimes may have
+ * started without the agent meanwhile, which writing the file again would
+ * hide.
  */
-static int java_restore(const char *name, const char *path, bool recorded,
-			int root_fd)
+static int runtime_restore(const char *name, __u32 type, const char *path,
+			   bool recorded, int root_fd)
 {
 	__u8 payload[UPATCH_PAYLOAD_HASH_LEN];
 	int ret;
 
-	ret = java_agent_payload(name, payload);
+	ret = runtime_agent_payload(name, payload);
 	if (!ret) {
 		pr_info("boot-restore: %s already installed", name);
 		return 0;
@@ -1046,7 +1047,8 @@ static int java_restore(const char *name, const char *path, bool recorded,
 		return ret;
 	}
 	if (recorded) {
-		pr_err("boot-restore: the jar of %s is missing or another after the register was bound this boot (tampered)",
+		pr_err("boot-restore: the %s of %s is missing or another after the register was bound this boot (tampered)",
+		       type == UPATCH_TYPE_JAVA ? "jar" : "runtime patch",
 		       name);
 		return -EPERM;
 	}
@@ -1209,9 +1211,9 @@ static int boot_restore_locked(bool recorded, int root_fd,
 				names[i]->d_name);
 			goto next;
 		}
-		if (set[cnt].type == UPATCH_TYPE_JAVA) {
-			ret = java_restore(set[cnt].name, path, recorded,
-					   root_fd);
+		if (upatch_type_runtime(set[cnt].type)) {
+			ret = runtime_restore(set[cnt].name, set[cnt].type,
+					      path, recorded, root_fd);
 			if (!ret)
 				cnt++;
 			goto next;
@@ -1273,15 +1275,15 @@ next:
 }
 
 /*
- * A failure leaves JVMs without the agents, which the status of the
- * archive shows, and does not stop the boot.
+ * A failure leaves JVMs and other runtimes without the agents, which the
+ * status of the archive shows, and does not stop the boot.
  */
-static void java_restore_options(void)
+static void runtime_restore_env(void)
 {
-	int ret = java_agents_sync();
+	int ret = runtime_agents_sync();
 
 	if (ret)
-		pr_warn("boot-restore: cannot bring the Java agents and %s in line: %s",
+		pr_warn("boot-restore: cannot bring the runtime agents and %s in line: %s",
 			JAVA_ENV_PATH, strerror(-ret));
 }
 
@@ -1323,7 +1325,7 @@ static int boot_restore(bool recorded,
 	}
 	ret = boot_restore_locked(recorded, root_fd, out_set, out_n);
 	if (!ret)
-		java_restore_options();
+		runtime_restore_env();
 	eventlog_unlock(lock);
 	if (root_fd >= 0)
 		close(root_fd);
@@ -1383,8 +1385,9 @@ static int append_init_event(const struct measured_upatch *set,
 		json_kv_string(&e, "name", set[i].name);
 		json_kv_string(&e, "payload_sha256",
 			       set[i].payload_hex);
-		if (set[i].type == UPATCH_TYPE_JAVA)
-			json_kv_string(&e, "type", "java");
+		if (upatch_type_runtime(set[i].type))
+			json_kv_string(&e, "type",
+				       upatch_type_name(set[i].type));
 		json_obj_close(&e);
 	}
 	json_arr_close(&e);
@@ -1685,9 +1688,9 @@ static int run_init(void)
 	ret = init_bpffs();
 	if (ret)
 		return init_phase_error(ret, "private bpffs setup");
-	ret = java_agent_dir_prepare();
+	ret = runtime_agent_dir_prepare();
 	if (ret)
-		return init_phase_error(ret, "Java agent directory setup");
+		return init_phase_error(ret, "runtime agent directory setup");
 	ret = keys_load_dir(STOCK_KEYS_DIR, STOCK_REVOKED_DIR, &enrolled);
 	if (!ret && !enrolled.n)
 		ret = -ENOKEY;
@@ -1723,9 +1726,9 @@ static int run_init(void)
 	if (ret)
 		return init_phase_error(ret, "private bpffs setup");
 	/* Labelled before anyone else can make it, as RUN_DIR is. */
-	ret = java_agent_dir_prepare();
+	ret = runtime_agent_dir_prepare();
 	if (ret)
-		return init_phase_error(ret, "Java agent directory setup");
+		return init_phase_error(ret, "runtime agent directory setup");
 
 	ret = init_keyring();
 	if (ret)

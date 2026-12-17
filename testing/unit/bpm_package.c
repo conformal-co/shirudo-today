@@ -397,6 +397,21 @@ static void extract_reaches_nothing_through_a_symbolic_link(void)
 	end_extract();
 }
 
+static void tar_octal_takes_digits_between_blanks(void)
+{
+	__u64 v = 0;
+
+	EXPECT_EQ(bpm_tar_octal("0000644", 8, &v), 0);
+	EXPECT_UEQ(v, 0644);
+	EXPECT_EQ(bpm_tar_octal("  17 \0\0", 8, &v), 0);
+	EXPECT_UEQ(v, 017);
+	EXPECT_EQ(bpm_tar_octal("\0\0\0\0\0\0\0", 8, &v), -EINVAL);
+	EXPECT_EQ(bpm_tar_octal("0000648", 8, &v), -EINVAL);
+	EXPECT_EQ(bpm_tar_octal("12 3\0\0\0", 8, &v), -EINVAL);
+	EXPECT_EQ(bpm_tar_octal("7777777777777777777777777", 25, &v),
+		  -EOVERFLOW);
+}
+
 static const struct unit_case cases[] = {
 	UNIT_CASE(extract_makes_the_members_below_the_open_directory),
 	UNIT_CASE(extract_takes_files_and_directories_of_one_tree_alone),
@@ -407,6 +422,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(semver_valid_is_semver_alone),
 	UNIT_CASE(semver_follows_its_precedence),
 	UNIT_CASE(version_order_is_total),
+	UNIT_CASE(tar_octal_takes_digits_between_blanks),
 	UNIT_CASE(archive_path_has_no_dot_component),
 	UNIT_CASE(upatch_member_goes_by_suffix),
 	UNIT_CASE(index_verifies_under_mldsa87_alone),

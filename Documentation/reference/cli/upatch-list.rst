@@ -34,11 +34,13 @@ row for each archived artifact and each pinned upatch without one:
 - ``LOADED``: ``yes``, ``no`` or ``?``. A BPF upatch is loaded while it
   has a pin directory, as ``status`` lists it, whatever programs it
   attaches: a upatch of serializers and maps alone is loaded too. A Java
-  upatch is loaded while its installed jar is the archived one.
+  upatch or a runtime patch is loaded while its installed file is the
+  archived one.
 - ``ARCHIVED``: ``yes``, or ``no`` for a upatch loaded without an
   archive copy, which is gone at the next boot.
 - ``TYPE``: ``load`` or ``unload``.
-- ``KIND``: the payload kind, ``bpf`` or ``java``.
+- ``KIND``: the payload kind, ``bpf``, ``java``, ``python``, ``node`` or
+  ``php``.
 - ``PAYLOAD``: the first 16 hexadecimal characters of the payload
   digest, from the archive or, for a upatch without one, from its pin.
 

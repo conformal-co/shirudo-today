@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Authors of shirudo */
 
 #include <string.h>
+#include <unistd.h>
 
 #include <bpf/btf.h>
 
@@ -25,6 +26,16 @@ static void lsm_list_without_bpf_is_refused(void)
 	EXPECT_FALSE(stock_lsm_list_has_bpf(LIST("lockdown,capability,landlock,yama,apparmor\n")));
 	EXPECT_FALSE(stock_lsm_list_has_bpf(LIST("bpfx,xbpf")));
 	EXPECT_FALSE(stock_lsm_list_has_bpf(LIST("")));
+}
+
+static void the_ca_bundle_is_one_that_can_be_read(void)
+{
+	const char *bundle = stock_ca_bundle();
+
+	if (!bundle)
+		return;
+	EXPECT_EQ(access(bundle, R_OK), 0);
+	EXPECT_EQ(bundle[0], '/');
 }
 
 static void a_missing_kind_is_refused_with_its_remedy(void)
@@ -79,6 +90,7 @@ static void btf_says_which_kinds_the_kernel_has(void)
 static const struct unit_case cases[] = {
 	UNIT_CASE(lsm_list_names_bpf_anywhere),
 	UNIT_CASE(lsm_list_without_bpf_is_refused),
+	UNIT_CASE(the_ca_bundle_is_one_that_can_be_read),
 	UNIT_CASE(a_missing_kind_is_refused_with_its_remedy),
 	UNIT_CASE(kinds_every_kernel_has_are_never_refused),
 	UNIT_CASE(btf_says_which_kinds_the_kernel_has),

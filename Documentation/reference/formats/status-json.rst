@@ -495,7 +495,8 @@ upatches_loaded
    * - ``location``
      - string or ``null``
      - The attach point, for example ``fentry/do_nanosleep``; ``java``
-       for a Java agent, ``null`` when it cannot be read.
+       for a Java agent, the type, ``python`` for one, for a runtime
+       patch, ``null`` when it cannot be read.
    * - ``n_maps``
      - integer
      - Maps pinned for the upatch.

@@ -30,6 +30,12 @@ dracutmodulesdir ?= /usr/lib/dracut/modules.d
 
 .PHONY: help clean config bintar-pkg bindeb-pkg binrpm-pkg
 
+# The stock binary is statically linked: its package carries shirudo's
+# license plus the notices of every library linked into it, written by
+# stock-notices.sh from the target dependencies and the build system's
+# static archives.
+STOCK_NOTICES = $(ROOT)/packaging/stock-notices.sh $(or $(TARGET_DEPS_DIR),$(ROOT)/build/target-deps)
+
 INSTALLER_TARBALL    ?= shirudo.tar.gz
 INSTALLER_STAGE      ?= build/shirudo-installer
 INSTALLER_ROOT       := $(INSTALLER_STAGE)/root
@@ -54,8 +60,13 @@ PKG_RAW_VERSION ?= $(shell cd $(ROOT) && ($(SHIRUDO_GIT_DESCRIBE) 2>/dev/null ||
 # Which roles to package. The target package is fully static
 # and portable across distributions; the operator package links the
 # build host's shared libraries and belongs on the distribution it is
-# built on, so PKG_ROLES=operator builds just that one there.
+# built on, so PKG_ROLES=operator builds just that one there. The stock
+# package (PKG_ROLES=stock, package name shirudo) is the static
+# STOCK_KERNEL=1 binary for stock distribution kernels; it is built only
+# when asked for.
 PKG_ROLES       ?= target operator
+# The roles built by the regular (non-stock) build.
+PKG_BUILD_ALL   := $(filter target operator,$(PKG_ROLES))
 PKG_MAINTAINER  ?= $(shell git config user.name 2>/dev/null || echo shirudo) <$(shell git config user.email 2>/dev/null || echo shirudo@localhost)>
 
 DEB_STAGE      ?= build/deb
@@ -64,6 +75,7 @@ DEB_VERSION    ?= $(shell printf '%s' "$(DEB_RAW_VERSION)" | sed 's/^v//; s/[^A-
 DEB_ARCH       ?= $(shell dpkg --print-architecture 2>/dev/null || echo amd64)
 DEB_TARGET_PKG   ?= shirudo-target_$(DEB_VERSION)_$(DEB_ARCH).deb
 DEB_OPERATOR_PKG ?= shirudo-operator_$(DEB_VERSION)_$(DEB_ARCH).deb
+DEB_STOCK_PKG    ?= shirudo_$(DEB_VERSION)_$(DEB_ARCH).deb
 
 # An RPM Version may not contain '-', so the describe output is split at
 # the first dash: a plain tag is Release 1; commits past the tag
@@ -78,6 +90,7 @@ RPM_RELEASE     ?= $(shell printf '%s\n' "$(RPM_RAW_VERSION)" | sed 's/^v//; s/^
 RPM_ARCH        ?= $(shell rpm --eval '%{_arch}' 2>/dev/null || uname -m)
 RPM_TARGET_PKG   ?= shirudo-target-$(RPM_VERSION)-$(RPM_RELEASE).$(RPM_ARCH).rpm
 RPM_OPERATOR_PKG ?= shirudo-operator-$(RPM_VERSION)-$(RPM_RELEASE).$(RPM_ARCH).rpm
+RPM_STOCK_PKG    ?= shirudo-$(RPM_VERSION)-$(RPM_RELEASE).$(RPM_ARCH).rpm
 
 # The outer make exports bindir/libexecdir/... derived from the default
 # prefix, and a sub-make's `?=` will not recompute an already-set (env)
@@ -92,9 +105,11 @@ STATIC_IMAGE_ROOT_PATH := $(STATIC_IMAGE_STAGE_PATH)/root
 DEB_STAGE_PATH := $(call root-path,$(DEB_STAGE))
 DEB_TARGET_PKG_PATH := $(call root-path,$(DEB_TARGET_PKG))
 DEB_OPERATOR_PKG_PATH := $(call root-path,$(DEB_OPERATOR_PKG))
+DEB_STOCK_PKG_PATH := $(call root-path,$(DEB_STOCK_PKG))
 RPM_STAGE_PATH := $(call root-path,$(RPM_STAGE))
 RPM_TARGET_PKG_PATH := $(call root-path,$(RPM_TARGET_PKG))
 RPM_OPERATOR_PKG_PATH := $(call root-path,$(RPM_OPERATOR_PKG))
+RPM_STOCK_PKG_PATH := $(call root-path,$(RPM_STOCK_PKG))
 
 # Debian's clang-23, which the operator package depends on, installs clang
 # under /usr/lib/llvm-23 and leaves /usr/bin/clang to the distribution's
@@ -148,6 +163,8 @@ bintar-pkg: config $(ROOT)/packaging/tar/install.sh
 #   shirudo-operator_<version>_<arch>.deb
 #       shirudo + shirudo-build + shirudo-quote-check + backend files
 #       + BPF headers, no unit
+#   shirudo_<version>_<arch>.deb (only with PKG_ROLES=stock)
+#       the static stock-kernel shirudo + its shirudo.service
 # Rebuilds from clean with prefix=$(PKG_PREFIX) because the libexec path is
 # compiled into the binary and make cannot see the changed -D otherwise.
 bindeb-pkg:
@@ -156,10 +173,11 @@ bindeb-pkg:
 	    exit 1; }
 	@printf '  CLEAN   (rebuild with prefix=$(PKG_PREFIX) for packaging)\n'
 	+$(Q)$(MAKE) -C $(ROOT) clean
-	+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) $(DEB_CLANG) all $(if $(filter operator,$(PKG_ROLES)),shirudo-build)
+	$(if $(PKG_BUILD_ALL),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) $(DEB_CLANG) all $(if $(filter operator,$(PKG_ROLES)),shirudo-build))
 	$(Q)rm -rf $(DEB_STAGE_PATH) \
 	    $(if $(filter target,$(PKG_ROLES)),$(DEB_TARGET_PKG_PATH)) \
-	    $(if $(filter operator,$(PKG_ROLES)),$(DEB_OPERATOR_PKG_PATH))
+	    $(if $(filter operator,$(PKG_ROLES)),$(DEB_OPERATOR_PKG_PATH)) \
+	    $(if $(filter stock,$(PKG_ROLES)),$(DEB_STOCK_PKG_PATH))
 	$(if $(filter target,$(PKG_ROLES)),@printf '  STAGE   $(DEB_STAGE_PATH)/target\n')
 	$(if $(filter target,$(PKG_ROLES)),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) DESTDIR=$(DEB_STAGE_PATH)/target install-target)
 	$(if $(filter operator,$(PKG_ROLES)),@printf '  STAGE   $(DEB_STAGE_PATH)/operator\n')
@@ -168,7 +186,13 @@ bindeb-pkg:
 	    '$(DEB_VERSION)' '$(DEB_ARCH)' '$(PKG_MAINTAINER)' $(DEB_TARGET_PKG_PATH))
 	$(if $(filter operator,$(PKG_ROLES)),$(Q)$(ROOT)/packaging/deb/builddeb.sh operator $(DEB_STAGE_PATH)/operator \
 	    '$(DEB_VERSION)' '$(DEB_ARCH)' '$(PKG_MAINTAINER)' $(DEB_OPERATOR_PKG_PATH))
-	@printf 'shirudo: wrote %s\n' "$(strip $(if $(filter target,$(PKG_ROLES)),$(DEB_TARGET_PKG_PATH)) $(if $(filter operator,$(PKG_ROLES)),$(DEB_OPERATOR_PKG_PATH)))"
+	$(if $(filter stock,$(PKG_ROLES)),@printf '  STAGE   $(DEB_STAGE_PATH)/stock\n')
+	$(if $(filter stock,$(PKG_ROLES)),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) DESTDIR=$(DEB_STAGE_PATH)/stock install-stock)
+	$(if $(filter stock,$(PKG_ROLES)),$(Q)install -d $(DEB_STAGE_PATH)/stock/usr/share/doc/shirudo && \
+	    $(STOCK_NOTICES) > $(DEB_STAGE_PATH)/stock/usr/share/doc/shirudo/copyright)
+	$(if $(filter stock,$(PKG_ROLES)),$(Q)$(ROOT)/packaging/deb/builddeb.sh stock $(DEB_STAGE_PATH)/stock \
+	    '$(DEB_VERSION)' '$(DEB_ARCH)' '$(PKG_MAINTAINER)' $(DEB_STOCK_PKG_PATH))
+	@printf 'shirudo: wrote %s\n' "$(strip $(if $(filter target,$(PKG_ROLES)),$(DEB_TARGET_PKG_PATH)) $(if $(filter operator,$(PKG_ROLES)),$(DEB_OPERATOR_PKG_PATH)) $(if $(filter stock,$(PKG_ROLES)),$(DEB_STOCK_PKG_PATH)))"
 
 # Build the same two packages as binary RPMs. The staged trees are identical
 # to the deb ones; only the
@@ -181,10 +205,11 @@ binrpm-pkg:
 	    exit 1; }
 	@printf '  CLEAN   (rebuild with prefix=$(PKG_PREFIX) for packaging)\n'
 	+$(Q)$(MAKE) -C $(ROOT) clean
-	+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) all $(if $(filter operator,$(PKG_ROLES)),shirudo-build)
+	$(if $(PKG_BUILD_ALL),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) all $(if $(filter operator,$(PKG_ROLES)),shirudo-build))
 	$(Q)rm -rf $(RPM_STAGE_PATH) \
 	    $(if $(filter target,$(PKG_ROLES)),$(RPM_TARGET_PKG_PATH)) \
-	    $(if $(filter operator,$(PKG_ROLES)),$(RPM_OPERATOR_PKG_PATH))
+	    $(if $(filter operator,$(PKG_ROLES)),$(RPM_OPERATOR_PKG_PATH)) \
+	    $(if $(filter stock,$(PKG_ROLES)),$(RPM_STOCK_PKG_PATH))
 	$(if $(filter target,$(PKG_ROLES)),@printf '  STAGE   $(RPM_STAGE_PATH)/target\n')
 	$(if $(filter target,$(PKG_ROLES)),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) DESTDIR=$(RPM_STAGE_PATH)/target install-target)
 	$(if $(filter operator,$(PKG_ROLES)),@printf '  STAGE   $(RPM_STAGE_PATH)/operator\n')
@@ -193,7 +218,13 @@ binrpm-pkg:
 	    '$(RPM_VERSION)' '$(RPM_RELEASE)' '$(RPM_ARCH)' '$(PKG_MAINTAINER)' $(RPM_TARGET_PKG_PATH))
 	$(if $(filter operator,$(PKG_ROLES)),$(Q)$(ROOT)/packaging/rpm/buildrpm.sh operator $(RPM_STAGE_PATH)/operator \
 	    '$(RPM_VERSION)' '$(RPM_RELEASE)' '$(RPM_ARCH)' '$(PKG_MAINTAINER)' $(RPM_OPERATOR_PKG_PATH))
-	@printf 'shirudo: wrote %s\n' "$(strip $(if $(filter target,$(PKG_ROLES)),$(RPM_TARGET_PKG_PATH)) $(if $(filter operator,$(PKG_ROLES)),$(RPM_OPERATOR_PKG_PATH)))"
+	$(if $(filter stock,$(PKG_ROLES)),@printf '  STAGE   $(RPM_STAGE_PATH)/stock\n')
+	$(if $(filter stock,$(PKG_ROLES)),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) DESTDIR=$(RPM_STAGE_PATH)/stock install-stock)
+	$(if $(filter stock,$(PKG_ROLES)),$(Q)install -d $(RPM_STAGE_PATH)/stock/usr/share/licenses/shirudo && \
+	    $(STOCK_NOTICES) > $(RPM_STAGE_PATH)/stock/usr/share/licenses/shirudo/LICENSE)
+	$(if $(filter stock,$(PKG_ROLES)),$(Q)$(ROOT)/packaging/rpm/buildrpm.sh stock $(RPM_STAGE_PATH)/stock \
+	    '$(RPM_VERSION)' '$(RPM_RELEASE)' '$(RPM_ARCH)' '$(PKG_MAINTAINER)' $(RPM_STOCK_PKG_PATH))
+	@printf 'shirudo: wrote %s\n' "$(strip $(if $(filter target,$(PKG_ROLES)),$(RPM_TARGET_PKG_PATH)) $(if $(filter operator,$(PKG_ROLES)),$(RPM_OPERATOR_PKG_PATH)) $(if $(filter stock,$(PKG_ROLES)),$(RPM_STOCK_PKG_PATH)))"
 
 config:
 	+$(Q)$(MAKE) -C $(ROOT) config
@@ -202,12 +233,13 @@ help:
 	@printf '%s\n' \
 	  'Package targets:' \
 	  '  make -C packaging bintar-pkg' \
-	  '  make -C packaging bindeb-pkg [PKG_ROLES=target|operator]' \
-	  '  make -C packaging binrpm-pkg [PKG_ROLES=target|operator]' \
+	  '  make -C packaging bindeb-pkg [PKG_ROLES=target|operator|stock]' \
+	  '  make -C packaging binrpm-pkg [PKG_ROLES=target|operator|stock]' \
 	  '  make -C packaging clean'
 
 clean:
 	$(Q)rm -rf "$(INSTALLER_STAGE_PATH)" "$(STATIC_IMAGE_STAGE_PATH)" \
 		"$(DEB_STAGE_PATH)" "$(DEB_TARGET_PKG_PATH)" "$(DEB_OPERATOR_PKG_PATH)" \
 		"$(RPM_STAGE_PATH)" "$(RPM_TARGET_PKG_PATH)" "$(RPM_OPERATOR_PKG_PATH)" \
+		"$(DEB_STOCK_PKG_PATH)" "$(RPM_STOCK_PKG_PATH)" \
 		"$(INSTALLER_TARBALL_PATH)" "$(STATIC_IMAGE_TARBALL_PATH)"

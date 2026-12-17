@@ -107,8 +107,9 @@ static const struct opt_spec verify_opts[] = {
 		"a certificate the target enrolls (repeatable)" },
 	[VERIFY_UPATCH] = { "--upatch", 0, OPT_REPEAT, "<file.upatch>",
 		"a upatch the target has loaded (repeatable)" },
-	[VERIFY_EXPECT] = { "--expect", 0, OPT_REPEAT, "[java:]<name>=<hex>",
-		"an installed upatch by name and payload digest" },
+	[VERIFY_EXPECT] = { "--expect", 0, OPT_REPEAT, "[<type>:]<name>=<hex>",
+		"an installed upatch by name and payload digest, with "
+		"java:, python:, node: or php: for a runtime one" },
 	[VERIFY_TREE_ROOT] = { "--tree-root", 0, 0, "<hex>",
 		"the upatch tree projection root at boot" },
 	[VERIFY_EXPECT_CHAIN] = { "--expect-chain", 0, 0, "<hex>",
@@ -194,12 +195,13 @@ static const struct opt_spec predict_opts[] = {
 		"a certificate the target enrolls (repeatable)" },
 	[PREDICT_UPATCH] = { "--upatch", 0, OPT_REPEAT, "<file.upatch>",
 		"a upatch the target has loaded (repeatable)" },
-	[PREDICT_EXPECT] = { "--expect", 0, OPT_REPEAT, "[java:]<name>=<hex>",
-		"an installed upatch by name and payload digest" },
+	[PREDICT_EXPECT] = { "--expect", 0, OPT_REPEAT, "[<type>:]<name>=<hex>",
+		"an installed upatch by name and payload digest, with "
+		"java:, python:, node: or php: for a runtime one" },
 	[PREDICT_TREE_ROOT] = { "--tree-root", 0, 0, "<hex>",
 		"the upatch tree projection root at boot" },
 	[PREDICT_EVENT] = { "--event", 0, OPT_REPEAT, "<kind>:<name>=<hex>",
-		"a load, unload, java-load, java-unload, tree:<seq>, "
+		"a load, unload, <type>-load, <type>-unload, tree:<seq>, "
 		"tree-leave:<tree-id>@<seq> or revoke:<fingerprint> event "
 		"after boot" },
 	[PREDICT_BIND_PCR] = { "--bind-pcr", 0, OPT_REPEAT, "<n>=<hex>",
@@ -348,23 +350,40 @@ static int member_add_file(struct members *m, const char *path)
 	return ret;
 }
 
-/* name=<hex> for a BPF upatch, java:name=<hex> for a Java one. */
+/*
+ * name=<hex> for a BPF upatch, <type>:name=<hex> for a runtime one, as
+ * java:name=<hex> for a Java one. A name holds no ':', so the first one
+ * ends the type.
+ */
 static int member_add_spec(struct members *m, const char *spec)
 {
 	char hex[2 * UPATCH_PAYLOAD_HASH_LEN + 1];
 	__u8 payload[UPATCH_PAYLOAD_HASH_LEN];
 	char name[UPATCH_NAME_MAX + 1];
-	const char *rest = spec;
-	bool java;
-	int ret;
+	const char *rest = spec, *colon;
+	__u32 type = UPATCH_TYPE_SIGNED_BPF;
+	char type_name[16];
+	int ret = 0;
 
-	java = str_skip_prefix(&rest, "java:");
-	ret = attest_parse_name_digest(rest, name, payload);
+	colon = strchr(spec, ':');
+	if (colon) {
+		if ((size_t)(colon - spec) >= sizeof(type_name))
+			ret = -EINVAL;
+		if (!ret) {
+			memcpy(type_name, spec, (size_t)(colon - spec));
+			type_name[colon - spec] = '\0';
+			ret = upatch_type_parse(type_name, &type);
+		}
+		if (!ret && !upatch_type_runtime(type))
+			ret = -EINVAL;
+		rest = colon + 1;
+	}
+	if (!ret)
+		ret = attest_parse_name_digest(rest, name, payload);
 	if (!ret) {
 		hex_encode(payload, sizeof(payload), hex);
 		ret = measured_set_add(m->set, &m->n, ATTEST_MEMBERS_MAX, name,
-				       hex, java ? UPATCH_TYPE_JAVA :
-				       UPATCH_TYPE_SIGNED_BPF);
+				       hex, type);
 	}
 	if (ret)
 		pr_err("%s: --expect '%s': %s", attest_cmd, spec,

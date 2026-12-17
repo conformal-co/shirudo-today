@@ -12,7 +12,8 @@ Install shirudo
 
    shirudo.today installs the stock-kernel profile with ``curl -fsSL
    https://shirudo.today/install | bash``, which asks for ``sudo``
-   itself; ``sudo shirudo-uninstall`` removes it.
+   itself and installs its signed apt or dnf packages; the same command
+   with ``-s -- --uninstall`` removes them.
    :doc:`/operate/plan/stock-kernels` says how to build and set it up
    from source; read its section "What is lost, against upstream's
    threat model" first.

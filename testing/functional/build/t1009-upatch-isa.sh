@@ -7,7 +7,9 @@
 # -mcpu. A sign-extending load is one instruction, BPF_MEMSX, only in v4,
 # and every clang that builds shirudo emits it there. A dense switch
 # stays in branches, where clang 23 would read its results from a table
-# in .rodata at an offset the verifier cannot bound.
+# in .rodata at an offset the verifier cannot bound. The build defines
+# libbpf's __TARGET_ARCH_* macro for the architecture it runs on, which
+# a kprobe needs to read its arguments, unless --extra-cflags names one.
 
 cd "$(dirname "$0")/../.."
 . ./test-lib.sh
@@ -65,6 +67,45 @@ int BPF_PROG(shirudo_test_switch, struct file *file, unsigned int cmd,
 	}
 }
 EOF
+
+cat >"$W/arch.bpf.c" <<'EOF'
+#include "vmlinux.h"
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_tracing.h>
+
+char _license[] SEC("license") = "Dual BSD/GPL";
+
+#if defined(__TARGET_ARCH_x86) + defined(__TARGET_ARCH_arm64) + \
+	defined(__TARGET_ARCH_riscv) != 1
+#error "not one __TARGET_ARCH_ macro"
+#endif
+#if (defined(EXPECT_x86) && !defined(__TARGET_ARCH_x86)) || \
+	(defined(EXPECT_arm64) && !defined(__TARGET_ARCH_arm64)) || \
+	(defined(EXPECT_riscv) && !defined(__TARGET_ARCH_riscv))
+#error "another __TARGET_ARCH_ macro"
+#endif
+
+#ifdef EXPECT_HOST
+SEC("kprobe/do_nanosleep")
+int BPF_KPROBE(shirudo_test_arch, void *timeout)
+{
+	return timeout != NULL;
+}
+#else
+SEC("fentry/do_nanosleep")
+int BPF_PROG(shirudo_test_arch)
+{
+	return 0;
+}
+#endif
+EOF
+
+case $(uname -m) in
+x86_64) arch=x86 other=arm64 ;;
+aarch64) arch=arm64 other=x86 ;;
+riscv64) arch=riscv other=x86 ;;
+*) test_skip_all "no __TARGET_ARCH_ macro known for $(uname -m)" ;;
+esac
 
 # Builds $W/<name>.upatch from $W/<source> and keeps the object as
 # $W/<name>.o.
@@ -135,6 +176,17 @@ test_expect_success 'a switch compiles to branches, not a table in .rodata' '
 	build switch switch.bpf.c &&
 	[ -s "$W/switch.upatch" ] &&
 	! rodata "$W/switch.o"
+'
+
+test_expect_success 'a kprobe reads its arguments for the build architecture' '
+	build arch arch.bpf.c --extra-cflags "-DEXPECT_HOST -DEXPECT_$arch" &&
+	[ -s "$W/arch.upatch" ]
+'
+
+test_expect_success '--extra-cflags names another architecture in its place' '
+	build arch-other arch.bpf.c \
+		--extra-cflags "-D__TARGET_ARCH_$other -DEXPECT_$other" &&
+	[ -s "$W/arch-other.upatch" ]
 '
 
 test_done

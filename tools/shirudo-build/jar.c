@@ -3,7 +3,8 @@
  * Copyright (c) 2026 Authors of shirudo
  *
  * The manifest of a jar, read from its zip central directory, and the
- * Premain-Class attribute a Java agent needs in it.
+ * Premain-Class attribute a Java agent needs in it; and every entry of a
+ * zip archive, for a runtime patch the builder packs into a tar.
  */
 
 #include <errno.h>
@@ -27,20 +28,50 @@
 #define ZIP_STORED		0
 #define ZIP_DEFLATED		8
 #define JAR_MANIFEST_MAX	(1u << 20)
+#define ZIP_HOST_UNIX		3u
+#define ZIP_MODE_TYPE		0170000u
+#define ZIP_MODE_REG		0100000u
+#define ZIP_MODE_DIR		0040000u
 
 static const char manifest_name[] = "META-INF/MANIFEST.MF";
 static const char premain_attr[] = "Premain-Class:";
+
+static bool in_bounds(size_t off, size_t need, size_t len)
+{
+	return off <= len && need <= len - off;
+}
 
 struct zip_entry {
 	__u16	method;
 	__u32	packed_len;
 	__u32	len;
 	__u32	local_off;
+	__u32	mode;		/* st_mode where a Unix host made it, else 0 */
 };
 
-static bool in_bounds(size_t off, size_t need, size_t len)
+/* The central directory entry at off into *e, its name and its size. */
+static int zip_entry_at(const __u8 *zip, size_t len, size_t off,
+			struct zip_entry *e, const __u8 **name,
+			size_t *name_len, size_t *size)
 {
-	return off <= len && need <= len - off;
+	size_t skip;
+
+	if (!in_bounds(off, ZIP_ENTRY_LEN, len) ||
+	    get_le32(zip + off) != ZIP_ENTRY_SIG)
+		return -EINVAL;
+	*name_len = get_le16(zip + off + 28);
+	skip = (size_t)get_le16(zip + off + 30) + get_le16(zip + off + 32);
+	if (!in_bounds(off + ZIP_ENTRY_LEN, *name_len + skip, len))
+		return -EINVAL;
+	e->method = get_le16(zip + off + 10);
+	e->packed_len = get_le32(zip + off + 20);
+	e->len = get_le32(zip + off + 24);
+	e->local_off = get_le32(zip + off + 42);
+	e->mode = get_le16(zip + off + 4) >> 8 == ZIP_HOST_UNIX ?
+		  get_le32(zip + off + 38) >> 16 : 0;
+	*name = zip + off + ZIP_ENTRY_LEN;
+	*size = ZIP_ENTRY_LEN + *name_len + skip;
+	return 0;
 }
 
 static char ascii_lower(char c)
@@ -97,24 +128,16 @@ static int zip_find(const __u8 *zip, size_t len, const char *name,
 	if (ret)
 		return ret;
 	for (i = 0; i < entries; i++) {
-		if (!in_bounds(off, ZIP_ENTRY_LEN, len) ||
-		    get_le32(zip + off) != ZIP_ENTRY_SIG)
-			return -EINVAL;
-		name_len = get_le16(zip + off + 28);
-		skip = (size_t)get_le16(zip + off + 30) +
-		       get_le16(zip + off + 32);
-		if (!in_bounds(off + ZIP_ENTRY_LEN, name_len + skip, len))
-			return -EINVAL;
+		const __u8 *entry_name;
+
+		ret = zip_entry_at(zip, len, off, e, &entry_name, &name_len,
+				   &skip);
+		if (ret)
+			return ret;
 		if (name_len == strlen(name) &&
-		    same_ignoring_case(zip + off + ZIP_ENTRY_LEN, name,
-				       name_len)) {
-			e->method = get_le16(zip + off + 10);
-			e->packed_len = get_le32(zip + off + 20);
-			e->len = get_le32(zip + off + 24);
-			e->local_off = get_le32(zip + off + 42);
+		    same_ignoring_case(entry_name, name, name_len))
 			return 0;
-		}
-		off += ZIP_ENTRY_LEN + name_len + skip;
+		off += skip;
 	}
 	return -ENOENT;
 }
@@ -155,15 +178,15 @@ static int inflate_entry(const __u8 *packed, const struct zip_entry *e,
 	return ret == Z_STREAM_END && !z.avail_out ? 0 : -EINVAL;
 }
 
-/* The entry's bytes, xmalloc'd, e->len of them. */
+/* The entry's bytes, xmalloc'd, e->len of them, at most max. */
 static int zip_entry_read(const __u8 *zip, size_t len,
-			  const struct zip_entry *e, __u8 **out)
+			  const struct zip_entry *e, size_t max, __u8 **out)
 {
 	const __u8 *data;
 	__u8 *buf;
 	int ret;
 
-	if (e->len > JAR_MANIFEST_MAX)
+	if (e->len > max)
 		return -EFBIG;
 	if (e->method != ZIP_STORED && e->method != ZIP_DEFLATED)
 		return -ENOTSUP;
@@ -228,10 +251,53 @@ int jar_premain_class(const __u8 *jar, size_t len)
 
 	ret = zip_find(jar, len, manifest_name, &e);
 	if (!ret)
-		ret = zip_entry_read(jar, len, &e, &manifest);
+		ret = zip_entry_read(jar, len, &e, JAR_MANIFEST_MAX, &manifest);
 	if (ret)
 		return ret;
 	ret = manifest_has_premain(manifest, e.len) ? 0 : -ENOENT;
 	xfree(manifest, (size_t)e.len + 1);
+	return ret;
+}
+
+int zip_each(const __u8 *zip, size_t len, size_t max,
+	     int (*cb)(const char *name, bool dir, const __u8 *data,
+		       size_t data_len, void *ctx),
+	     void *ctx)
+{
+	size_t off, entries, name_len, size, i;
+	char name[ZIP_NAME_MAX + 1];
+	const __u8 *entry_name;
+	struct zip_entry e;
+	__u8 *data;
+	bool dir;
+	int ret;
+
+	ret = zip_directory(zip, len, &off, &entries);
+	for (i = 0; !ret && i < entries; i++, off += size) {
+		ret = zip_entry_at(zip, len, off, &e, &entry_name, &name_len,
+				   &size);
+		if (ret)
+			break;
+		if (!name_len || name_len > ZIP_NAME_MAX ||
+		    memchr(entry_name, '\0', name_len))
+			return -EINVAL;
+		memcpy(name, entry_name, name_len);
+		name[name_len] = '\0';
+		dir = name[name_len - 1] == '/';
+		/* A writer that sets permission bits alone names no type. */
+		if ((e.mode & ZIP_MODE_TYPE) &&
+		    (e.mode & ZIP_MODE_TYPE) != (dir ? ZIP_MODE_DIR : ZIP_MODE_REG))
+			return -EPERM;
+		if (dir) {
+			name[name_len - 1] = '\0';
+			ret = cb(name, true, NULL, 0, ctx);
+			continue;
+		}
+		ret = zip_entry_read(zip, len, &e, max, &data);
+		if (ret)
+			break;
+		ret = cb(name, false, data, e.len, ctx);
+		xfree(data, (size_t)e.len + 1);
+	}
 	return ret;
 }

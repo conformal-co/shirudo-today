@@ -41,7 +41,10 @@ package, or a ``bpm tree sync`` that takes its ``add``:
    kernel does for a BPF loader, and the signed name, payload type and
    payload digest;
 #. writes the jar, sealed, to ``/run/shirudo-java/agent.jar``, mode
-   ``0644``, archives the upatch and measures a ``java_load`` event;
+   ``0644``, archives the upatch and measures a ``java_load`` event.
+   Where SELinux runs, the directory shirudo makes has the type
+   ``lib_t``, which every domain reads, and the jar takes it
+   (:doc:`/upatches/write/runtime-patches`);
 #. writes ``/run/environment.d/shirudo.conf`` with one
    ``-javaagent:/run/shirudo-java/<name>.jar`` for each loaded Java
    upatch, in name order, appended to the ``JAVA_TOOL_OPTIONS`` that
@@ -61,8 +64,9 @@ reports one whose jar is missing or another under ``UpatchesMeasured``,
 and a jar no archive backs, which a load stopped before its archive
 leaves until the next upatch command replaces it.
 
-A BPF and a Java upatch share one name space: a load is refused as
-``already_loaded`` when a upatch of either kind is loaded under its name.
+A BPF and a Java upatch share one name space, with the runtime patches
+of :doc:`runtime-patches`: a load is refused as ``already_loaded`` when
+a upatch of any kind is loaded under its name.
 
 What reaches a JVM
 ------------------

@@ -45,8 +45,10 @@ One map
 With ``<upatch> <map>``, ``map`` reads the map and shows what the
 map's signed Lua decoder returns (:doc:`/upatches/write/decoders`), as
 an outline of members and elements, or as one JSON line with
-``--json``. A map without a decoder, or any map with ``--raw``, is shown
-as read, in text or JSON alike:
+``--json``. ``<map>`` is its name in the object, which the build holds
+to the 15 characters the kernel keeps of a map name. A map without a
+decoder, or any map with ``--raw``, is shown as read, in text or JSON
+alike:
 
 - Its entries are typed from BTF when the build kept it (``shirudo
   build`` compiles with ``-g``). The text gives the upatch, the map, its

@@ -36,6 +36,14 @@ void stock_kernel_probe_btf(const struct btf *btf, struct stock_kernel *k);
 bool stock_lsm_list_has_bpf(const char *text, size_t len);
 
 /*
+ * The CA bundle of the distribution the kernel came with, for HTTPS
+ * requests: the first that can be read of where Debian, RHEL, SUSE and
+ * Alpine keep it. NULL when none is there, which leaves libcurl its own
+ * path.
+ */
+const char *stock_ca_bundle(void);
+
+/*
  * NULL when the kernel can attach a program of the upatch attach kind
  * (enum upatch_attach_kind), else the reason and the remedy.
  */

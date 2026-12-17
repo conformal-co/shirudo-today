@@ -22,6 +22,15 @@ int build_package_load(const char *bpf_o, const char *src_path,
 		       __u32 nr_policies, struct uprobe_source *uprobe_src,
 		       const char *pkey_path, const char *cert_path);
 
+/*
+ * Read the binary of each uprobe and uretprobe under root, a directory
+ * holding the target's file tree, instead of at its path on this host;
+ * NULL reads it at its path. The signed metadata keeps the path and,
+ * with root, binds each binary to the size and SHA-256 of the file read;
+ * without it, to its build ID alone.
+ */
+void build_set_uprobe_root(const char *root);
+
 int build_package_unload(const char *name,
 			 const __u8 payload_sha256[32],
 			 const char *out_upatch,
@@ -32,14 +41,17 @@ int build_package_unload(const char *name,
 int build_package_bpf_object(const char *obj_path, const char *out_upatch,
 			     const char *upatch_name);
 
-/* A Java agent jar, and the unload directive of a Java upatch. */
-int build_package_java_load(const char *jar_path, const char *out_upatch,
-			    const char *upatch_name,
-			    const char *pkey_path, const char *cert_path);
-int build_package_java_unload(const char *name,
-			      const __u8 payload_sha256[32],
-			      const char *out_upatch,
-			      const char *pkey_path, const char *cert_path);
+/*
+ * A runtime upatch of type, the agent jar of a Java one or the runtime
+ * patch of another, and the unload directive of one.
+ */
+int build_package_runtime_load(__u32 type, const char *path,
+			       const char *out_upatch, const char *upatch_name,
+			       const char *pkey_path, const char *cert_path);
+int build_package_runtime_unload(__u32 type, const char *name,
+				 const __u8 payload_sha256[32],
+				 const char *out_upatch,
+				 const char *pkey_path, const char *cert_path);
 
 int build_package_patch_rodata(const char *input, const char *output,
 			       const char *symbol, const __u8 *value,

@@ -15,7 +15,7 @@ char _license[] SEC("license") = "Dual BSD/GPL";
 #define EOPNOTSUPP 95
 #endif
 
-struct policy_exec_scratch {
+struct exec_scratch {
 	__u64 target;
 };
 
@@ -23,8 +23,8 @@ struct {
 	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, int);
-	__type(value, struct policy_exec_scratch);
-} policy_exec_scratch SEC(".maps");
+	__type(value, struct exec_scratch);
+} exec_scratch SEC(".maps");
 
 int bpf_get_file_xattr(struct file *file, const char *name__str,
 		       struct bpf_dynptr *value_p) __ksym;
@@ -35,7 +35,7 @@ int BPF_PROG(shirudo_test_policy_exec_graph,
 {
 	struct task_struct *task = bpf_get_current_task_btf();
 	struct task_policy *policy;
-	struct policy_exec_scratch *scratch;
+	struct exec_scratch *scratch;
 	struct bpf_dynptr value_ptr;
 	__u64 target;
 	int len;
@@ -44,7 +44,7 @@ int BPF_PROG(shirudo_test_policy_exec_graph,
 		return ret;
 	if (!bprm || !bprm->file)
 		return -13;
-	scratch = bpf_task_storage_get(&policy_exec_scratch, task, NULL,
+	scratch = bpf_task_storage_get(&exec_scratch, task, NULL,
 				       BPF_LOCAL_STORAGE_GET_F_CREATE);
 	if (!scratch ||
 	    bpf_dynptr_from_mem(&scratch->target, sizeof(scratch->target),

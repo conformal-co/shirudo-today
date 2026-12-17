@@ -51,7 +51,7 @@ export prefix exec_prefix bindir libexecdir sharedir libdir mandir completionsdi
        systemdunitdir udevrulesdir dracutmodulesdir SHIRUDO_TARGET_PKG_CONFIG_PATH \
        SHIRUDO_TARGET_STATIC_LIBDIR
 
-.PHONY: all help stock stock-unit-tests target runtime target-deps target-deps-clean shirudo-target target-config shirudo-build quote-check quote-check-deps docs bpf-deps install install-target install-operator clean distclean config tests proofs proofs-cbmc proofs-lean4 sparse coccinelle tags cscope
+.PHONY: all help stock stock-unit-tests target runtime target-deps target-deps-clean shirudo-target target-config shirudo-build quote-check quote-check-deps docs bpf-deps install install-target install-stock install-operator clean distclean config tests proofs proofs-cbmc proofs-lean4 sparse coccinelle tags cscope
 
 # make STOCK_KERNEL=1 builds build/stock/shirudo, the static PIE target
 # binary for stock distribution kernels, instead of the operator binary.
@@ -116,7 +116,7 @@ help:
 	  '  Local stack: make stack-up, make oci, make telemetry, make vm, make vm-enroll, make vm-sbom, make shields, make xtop, make stack-down' \
 	  '  Checks: make sparse, make coccinelle' \
 	  '  Source index: make tags (ctags), make cscope' \
-	  '  Install roles: make install-target, make install-operator' \
+	  '  Install roles: make install-target, make install-operator, make install-stock' \
 	  '  Package: make -C packaging help' \
 	  '  Tests: make tests (all of them), make -C testing help' \
 	  '  Proofs: make proofs (CBMC and Lean 4), make proofs-cbmc [PROOFS=<proof>...], make proofs-lean4' \
@@ -205,6 +205,12 @@ install-target: all
 	+$(Q)$(MAKE) target-deps
 	+$(Q)$(MAKE) target-config
 	+$(Q)$(MAKE) -f Makefile.shirudo PROFILE=target CONFIG_MK=config-target.mk install-target
+
+install-stock:
+	+$(Q)$(MAKE) target-deps
+	+$(Q)$(MAKE) target-config
+	+$(Q)$(MAKE) -f Makefile.shirudo PROFILE=target STOCK_KERNEL=1 \
+		CONFIG_MK=config-target.mk install-stock
 
 install-operator: all quote-check-deps
 	+$(Q)$(MAKE) -f Makefile.shirudo install-operator \

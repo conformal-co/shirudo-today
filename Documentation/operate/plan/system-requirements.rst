@@ -505,7 +505,12 @@ keyrings. Any Linux kernel on which the tools below run serves.
      - ``shirudo build`` runs ``/usr/bin/clang``, and the helper of the
        Debian package ``/usr/lib/llvm-23/bin/clang``. It does not search
        ``PATH``; ``make SHIRUDO_CLANG_PATH=<path>`` builds a helper that
-       runs another. It compiles for BPF instruction set v4.
+       runs another, and ``CLANG=<absolute path>`` names another for one
+       run. It compiles for BPF instruction set v4, which clang 18 is the
+       first to know, and refuses an older clang; upatches with
+       load-acquire or store-release take clang 23. On Debian 12, whose
+       ``clang`` is 14, ``apt install clang-19`` gives one, and
+       ``CLANG=/usr/bin/clang-19`` runs it.
    * - The target kernel's ``vmlinux.h``
      - The one kernel-derived input of a build. ``shirudo build`` takes
        ``--vmlinux``, else ``./vmlinux.h``, else
@@ -527,7 +532,8 @@ package and ``clang >= 23`` in the RPM, and on ``llvm`` and the
 ``veritysetup`` package. Debian unstable, Fedora 45 and apt.llvm.org
 ship clang 23. On Debian testing or Ubuntu 24.04, add Debian unstable or
 apt.llvm.org as a package source before you install the package. A
-build from source runs ``/usr/bin/clang``, so point that at clang 23.
+build from source runs ``/usr/bin/clang``, so point that at clang 23,
+or name one with ``CLANG``.
 The operator and target packages conflict, so one host cannot install
 both.
 

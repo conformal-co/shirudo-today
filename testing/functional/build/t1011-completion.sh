@@ -73,13 +73,13 @@ test_expect_success 'a value or an argument that is no file offers none' '
 	! grep -q . "$W/out"
 '
 
-test_expect_success 'build offers a BPF source or object and a jar' '
+test_expect_success 'build offers each input it takes' '
 	mkdir "$W/in" &&
-	touch "$W/in/p.bpf.c" "$W/in/p.bpf.o" "$W/in/agent.jar" \
-		"$W/in/notes.txt" &&
-	(cd "$W/in" && complete_words build "") >"$W/out" &&
-	grep -qx p.bpf.c "$W/out" && grep -qx p.bpf.o "$W/out" &&
-	grep -qx agent.jar "$W/out" && ! grep -qx notes.txt "$W/out"
+	(cd "$W/in" &&
+	 touch a.bpf.c b.bpf.o c.jar d.py e.js f.zip g.tar h.txt) &&
+	(cd "$W/in" && complete_words build "") | sort >"$W/out" &&
+	printf "%s\n" a.bpf.c b.bpf.o c.jar d.py e.js f.zip g.tar >"$W/want" &&
+	cmp -s "$W/out" "$W/want"
 '
 
 test_expect_success 'help offers a command, then its subcommands' '

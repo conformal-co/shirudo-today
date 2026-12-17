@@ -57,6 +57,9 @@ int uprobe_source_add_file(struct uprobe_source *src, const char *value);
 /* --sysroot: 0 or -errno when dir is no directory. */
 int uprobe_source_set_sysroot(struct uprobe_source *src, const char *dir);
 
+/* Undo uprobe_source_set_sysroot(): read targets at their own paths. */
+void uprobe_source_clear_sysroot(struct uprobe_source *src);
+
 /*
  * The file to read for the absolute target path: a --uprobe-file for it,
  * else target resolved inside the sysroot, else target itself. A NULL

@@ -35,6 +35,8 @@
 #define STOCK_KEYS_DIR		ETC_DIR "/keys"
 #define STOCK_REVOKED_DIR	STOCK_KEYS_DIR "/revoked"
 #define UPATCHES_DIR		VAR_LIB "/upatches"
+/* The SELinux type of JAVA_DIR and RUNTIME_AGENT_DIR: every domain reads it. */
+#define AGENT_SELINUX_TYPE	"lib_t"
 /*
  * The jars of the loaded Java upatches, the one directory of sealed
  * state a JVM reads, which boot restore writes again each boot: outside
@@ -45,6 +47,14 @@
 #define JAVA_DIR		"/run/shirudo-java"
 #define JAVA_ENV_DIR		"/run/environment.d"
 #define JAVA_ENV_PATH		JAVA_ENV_DIR "/shirudo.conf"
+/*
+ * The runtime patches of the loaded Python, Node.js and PHP
+ * upatches, sealed like JAVA_DIR, one directory per type, and the
+ * variables of their loaders as KEY=VALUE lines for a container or a
+ * unit, which reach it only through a mount and an --env-file.
+ */
+#define RUNTIME_AGENT_DIR	"/run/shirudo-runtime"
+#define RUNTIME_ENV_PATH	RUNTIME_AGENT_DIR "/env"
 #define LOCKS_DIR		VAR_LIB "/locks"
 #define EVENTLOG_PATH		VAR_LIB "/eventlog"
 /*
@@ -57,6 +67,8 @@
 #define BPFFS_DIR		RUN_DIR "/bpffs"
 #define XDP_PROG_PIN_PREFIX	"xdp_prog_"
 #define LINK_PIN_PREFIX		"link_"
+#define UPROBE_PROG_PIN_PREFIX	"uprobe_prog_"
+#define UPROBE_FILE_PIN_PREFIX	"uprobe_file_"
 /* The init record written from the initrd, until the root adopts it. */
 #define EVENTLOG_PENDING_PATH	RUN_DIR "/eventlog.pending"
 /* On a target with a config image these are the image's, opened from its root. */

@@ -46,7 +46,8 @@ void measured_upatch_of(struct measured_upatch *e, const struct upatch *u);
 
 /*
  * The payload type an init record's member names in its "type": BPF
- * where it names none, Java for "java"; -EINVAL for any other.
+ * where it names none, a runtime type for its name, Java for "java";
+ * -EINVAL for any other.
  */
 int measured_member_type(const char *text, __u32 *type);
 

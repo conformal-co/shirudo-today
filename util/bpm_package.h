@@ -52,6 +52,13 @@ int bpm_verify_cms_fd(const __u8 *payload, size_t payload_len,
 
 bool bpm_archive_rel_ok(const char *name);
 
+/*
+ * The octal number of a ustar header field of n bytes into *out: blanks
+ * or NULs, digits, then nothing but blanks and NULs. 0, -EINVAL, or
+ * -EOVERFLOW past 64 bits.
+ */
+int bpm_tar_octal(const char *p, size_t n, __u64 *out) __must_check;
+
 enum bpm_upatch_member {
 	BPM_UPATCH_OTHER,
 	BPM_UPATCH_LOAD,

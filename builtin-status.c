@@ -40,7 +40,7 @@
 #include "util/enroll.h"
 #include "util/help.h"
 #include "util/io.h"
-#include "util/java_agent.h"
+#include "util/runtime_agent.h"
 #include "util/json.h"
 #include "util/identity.h"
 #include "util/keepalive.h"
@@ -539,16 +539,19 @@ static const struct help status_help = {
 		      "  shirudo status --check",
 };
 
-struct java_rows {
+struct runtime_rows {
 	struct upatch_table_row	*rows;
 	size_t			n;
 };
 
-/* A Java agent has no pin: its jar's change time is when it was loaded. */
-static int java_row(const char *name,
-		    const __u8 payload[UPATCH_PAYLOAD_HASH_LEN], void *ctx)
+/*
+ * A runtime agent has no pin: its file's change time is when it was
+ * loaded, and its type stands where a pinned upatch's location does.
+ */
+static int runtime_row(const char *name, __u32 type,
+		       const __u8 payload[UPATCH_PAYLOAD_HASH_LEN], void *ctx)
 {
-	struct java_rows *j = ctx;
+	struct runtime_rows *j = ctx;
 	struct upatch_table_row *r;
 	char path[PATH_MAX];
 	struct stat st;
@@ -561,9 +564,12 @@ static int java_row(const char *name,
 	memset(r, 0, sizeof(*r));
 	if (strscpy(r->name, name, sizeof(r->name)) < 0)
 		strscpy_literal(r->name, "?");
-	strscpy_literal(r->location, "java");
+	if (strscpy(r->location, upatch_type_name(type),
+		    sizeof(r->location)) < 0)
+		strscpy_literal(r->location, "?");
 	hex_encode(payload, UPATCH_PAYLOAD_HASH_LEN, r->payload_sha256);
-	if (!java_agent_path(name, path, sizeof(path)) && !stat(path, &st))
+	if (!runtime_agent_path(type, name, path, sizeof(path)) &&
+	    !stat(path, &st))
 		iso8601(st.st_ctim.tv_sec, r->loaded_at, sizeof(r->loaded_at));
 	r->age_sec = upatch_age_sec(r->loaded_at);
 	return 0;
@@ -746,9 +752,9 @@ static int loaded_set_pins(struct loaded_set *l)
  * The member carries no type: the tree operation a collector compares the
  * set with names a upatch and its payload, not what kind it is.
  */
-static int loaded_set_java(const char *name,
-			   const __u8 payload[UPATCH_PAYLOAD_HASH_LEN],
-			   void *ctx)
+static int loaded_set_runtime(const char *name, __u32 type,
+			      const __u8 payload[UPATCH_PAYLOAD_HASH_LEN],
+			      void *ctx)
 {
 	struct loaded_set *l = ctx;
 	struct measured_upatch *u = loaded_set_next(l);
@@ -764,7 +770,7 @@ static int loaded_set_java(const char *name,
 
 /*
  * The set_digest form of an init event, over every upatch loaded now:
- * the pinned ones and the Java agents installed as archived.
+ * the pinned ones and the runtime agents installed as archived.
  */
 static int keepalive_loaded_set(struct keepalive_view *v)
 {
@@ -776,7 +782,7 @@ static int keepalive_loaded_set(struct keepalive_view *v)
 	v->not_ok = 0;
 	ret = loaded_set_pins(&l);
 	if (!ret)
-		ret = java_agents_each_loaded(loaded_set_java, &l);
+		ret = runtime_agents_each_loaded(loaded_set_runtime, &l);
 	if (!ret)
 		ret = chain_init_event(none, l.set, l.n, none, digest, event);
 	if (!ret) {
@@ -1389,7 +1395,7 @@ struct status_view {
 	struct status_keyring	dmv;
 	struct dirent		**ups;
 	int			n_ups;
-	struct java_rows	java;
+	struct runtime_rows	runtime;
 	struct status_pins	pins;
 	struct asset_view	assets;
 	struct guard_counts	counts;
@@ -1553,9 +1559,9 @@ static int count_unmeasured(const struct measured_set *mset, char *names)
 			     unmeasured + archived;
 	}
 	if (unmeasured >= 0) {
-		int jars = java_agents_unbacked(note_unmeasured, names);
+		int files = runtime_agents_unbacked(note_unmeasured, names);
 
-		unmeasured = jars < 0 ? jars : unmeasured + jars;
+		unmeasured = files < 0 ? files : unmeasured + files;
 	}
 	return unmeasured;
 }
@@ -1851,8 +1857,8 @@ static void status_gather(struct status_view *v, bool include_system)
 	v->n_ups = scandir(BPFFS_UPATCHES_DIR, &v->ups, notdot, alphasort);
 	if (v->n_ups < 0)
 		v->n_ups = 0;
-	if (java_agents_each_loaded(java_row, &v->java))
-		pr_warn("status: the Java agents could not all be read");
+	if (runtime_agents_each_loaded(runtime_row, &v->runtime))
+		pr_warn("status: the runtime agents could not all be read");
 	status_check_pins(&v->pins);
 	gather_assets(&v->assets);
 	v->counts.tamper_rc = tamper_read(&v->counts.tamper);
@@ -1881,7 +1887,7 @@ static void status_view_free(struct status_view *v)
 	for (i = 0; i < v->n_ups; i++)
 		libc_free(v->ups[i]);
 	libc_free(v->ups);
-	xfree(v->java.rows, v->java.n * sizeof(*v->java.rows));
+	xfree(v->runtime.rows, v->runtime.n * sizeof(*v->runtime.rows));
 	xfree(v->tree_leaving, sizeof(*v->tree_leaving));
 	xfree(v, sizeof(*v));
 }
@@ -1929,11 +1935,11 @@ static void emit_certs_json(struct json_emit *e, const struct status_view *v)
 		json_kv_null(e, "certs_enrolled");
 }
 
-/* The rows of the pinned upatches, then those of the Java agents. */
+/* The rows of the pinned upatches, then those of the runtime agents. */
 static size_t build_upatches_table(const struct status_view *v,
 				   struct upatch_table_row **out)
 {
-	size_t n_rows = (size_t)v->n_ups + v->java.n;
+	size_t n_rows = (size_t)v->n_ups + v->runtime.n;
 	struct dirent **ups = v->ups;
 	struct upatch_table_row *rows;
 	int n_ups = v->n_ups;
@@ -1946,9 +1952,9 @@ static size_t build_upatches_table(const struct status_view *v,
 	rows = xcalloc(n_rows, sizeof(*rows));
 	if (!rows)
 		return 0;
-	if (v->java.n)
-		memcpy(&rows[n_ups], v->java.rows,
-		       v->java.n * sizeof(*rows));
+	if (v->runtime.n)
+		memcpy(&rows[n_ups], v->runtime.rows,
+		       v->runtime.n * sizeof(*rows));
 	/*
 	 * vmlinux BTF loaded once; per-upatch reload would burn syscalls
 	 * for no gain since every shirudo upatch attaches to vmlinux.
@@ -2266,7 +2272,7 @@ static size_t status_json_cap(const struct status_view *v,
 	size_t json_cap;
 
 	json_cap = 16384 + 6 * sizeof(struct enroll_marker) +
-		   ((size_t)v->n_ups + v->java.n) *
+		   ((size_t)v->n_ups + v->runtime.n) *
 		   (6 * sizeof(struct upatch_table_row) + 256);
 	json_cap += (v->bpf.n_certs + v->bpf.n_links + v->dmv.n_certs +
 		     v->dmv.n_links) *

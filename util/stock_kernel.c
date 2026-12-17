@@ -4,13 +4,16 @@
  *
  * The stock-kernel profile's view of the running kernel: its pre-flight
  * and kernel_abi_check(), in place of util/preflight.c and
- * util/kernel_abi.c, which check the patched kernel, and the attach
- * kinds a load may use.
+ * util/kernel_abi.c, which check the patched kernel, netns_initial() in
+ * place of util/xdp.c's, and the attach kinds a load may use.
  */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -33,6 +36,7 @@
 #include "paths.h"
 #include "preflight.h"
 #include "stock_kernel.h"
+#include "xdp.h"
 
 void stock_kernel_probe_btf(const struct btf *btf, struct stock_kernel *k)
 {
@@ -54,6 +58,88 @@ bool stock_lsm_list_has_bpf(const char *text, size_t len)
 			return true;
 	}
 	return false;
+}
+
+/*
+ * libcurl is built with the first of these. Without that file it fails
+ * every HTTPS request before it connects, as on RHEL, whose bundle is the
+ * second.
+ */
+static const char *const ca_bundles[] = {
+	"/etc/ssl/certs/ca-certificates.crt",
+	"/etc/pki/tls/certs/ca-bundle.crt",
+	"/etc/ssl/ca-bundle.pem",
+	"/etc/ssl/cert.pem",
+};
+
+const char *stock_ca_bundle(void)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(ca_bundles); i++) {
+		if (!access(ca_bundles[i], R_OK))
+			return ca_bundles[i];
+	}
+	return NULL;
+}
+
+#ifndef SO_NETNS_COOKIE
+#define SO_NETNS_COOKIE		71
+#endif
+#ifndef NS_GET_ID
+#define NS_GET_ID		_IOR(0xb7, 13, __u64)
+#endif
+
+/* NET_NS_INIT_INO of linux/nsfs.h, which headers before Linux 6.17 lack. */
+#define NETNS_INIT_INO		0xEFFFFFF9U
+
+/*
+ * From Linux 5.12 a network namespace has its cookie from setup, and up
+ * to 6.17 from a counter of its own: init_net, set up first, has 1. From
+ * 6.18 all namespace types share one counter, and from 6.19 init_net has
+ * the fixed ID 7, which before was merely the seventh namespace's. From
+ * 6.17 init_net also has a fixed inode, below the range other namespaces
+ * are given. No other network namespace has cookie 1 or that inode on
+ * any kernel.
+ *
+ * The inode is read from /proc, which a mount namespace can replace, so
+ * NS_GET_ID ties the file to the socket's namespace: from 6.18, which
+ * added it, a namespace's ID is its cookie. A kernel without it gives
+ * network namespaces cookies of their own, where cookie 1 has decided.
+ */
+static int netns_inode_initial(__u64 cookie)
+{
+	struct stat st;
+	__u64 id = 0;
+	int fd, ret;
+
+	fd = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	ret = ioctl(fd, NS_GET_ID, &id) || fstat(fd, &st) ? -errno : 0;
+	close(fd);
+	if (ret == -ENOTTY)
+		return -EXDEV;
+	if (ret)
+		return ret;
+	return id == cookie && st.st_ino == NETNS_INIT_INO ? 0 : -EXDEV;
+}
+
+int netns_initial(void)
+{
+	socklen_t len = sizeof(__u64);
+	__u64 cookie = 0;
+	int fd, ret;
+
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return -errno;
+	ret = getsockopt(fd, SOL_SOCKET, SO_NETNS_COOKIE, &cookie, &len) ?
+	      -errno : 0;
+	close(fd);
+	if (ret)
+		return ret;
+	return cookie == 1 ? 0 : netns_inode_initial(cookie);
 }
 
 /* securityfs reports a size of zero: read what the file gives. */

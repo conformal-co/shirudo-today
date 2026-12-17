@@ -16,7 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+
+#include <linux/openat2.h>
 
 #include <openssl/evp.h>
 
@@ -33,6 +36,8 @@
 #include "elf_target.h"
 #include "io.h"
 #include "jar.h"
+#include "runtime.h"
+#include "runtime_agent.h"
 #include "loader.h"
 #include "help.h"
 #include "log.h"
@@ -714,6 +719,13 @@ static int split_probe_target(const char *src, char *target,
 	return 0;
 }
 
+static const char *uprobe_root;
+
+void build_set_uprobe_root(const char *root)
+{
+	uprobe_root = root;
+}
+
 /*
  * <path>:<function>[+<offset>] or <path>:0x<file offset> of a uprobe or
  * uretprobe section into prog's target and offset and one file offset
@@ -787,7 +799,92 @@ struct build_uprobe_target {
 	char *path;
 	__u32 path_len;
 	struct elf_target elf;
+	__u64 file_size;
+	__u8 file_sha256[UPATCH_PAYLOAD_HASH_LEN];
 };
+
+/*
+ * Where path leads in the uprobe root, for the message that refuses a
+ * link on the way: absolute links resolve against the root, as they do
+ * in the container the target looks into.
+ */
+static void uprobe_link_refused(int root, const char *path)
+{
+	struct open_how how = {
+		.flags = O_PATH | O_CLOEXEC,
+		.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS,
+	};
+	char proc[64], real[PATH_MAX], top[PATH_MAX];
+	const char *inside = NULL;
+	ssize_t n;
+	long fd;
+
+	fd = syscall(SYS_openat2, root, path + 1, &how, sizeof(how));
+	if (fd >= 0) {
+		n = -1;
+		if (strsprintf(proc, sizeof(proc), "/proc/self/fd/%ld", fd) >= 0)
+			n = readlink(proc, real, sizeof(real) - 1);
+		if (n > 0 && realpath(uprobe_root, top)) {
+			real[n] = '\0';
+			inside = strcmp(top, "/") ? str_after_prefix(real, top) : real;
+		}
+		if (inside && inside[0] != '/')
+			inside = NULL;
+		close((int)fd);
+	}
+	if (inside)
+		pr_err("%s: uprobe target %s passes a symbolic link in %s, and a target follows none: name its real path %s in the section",
+		       build_cmd, path, uprobe_root, inside);
+	else
+		pr_err("%s: uprobe target %s passes a symbolic link in %s, and a target follows none: name the file's real path in the section",
+		       build_cmd, path, uprobe_root);
+}
+
+/*
+ * The size and SHA-256 a UPUF record binds the target's file to, of the
+ * file at path beneath the uprobe root. A target resolves path in each
+ * root without following a symbolic link, so the builder follows none
+ * either: through a link it would sign a file no target finds, and an
+ * absolute link would lead it out of the root to a file of this host.
+ * The uprobe root is also the sysroot the ELF reads go through, so they
+ * read the file hashed here once no link lies on the way; messages name
+ * it shown.
+ */
+static int uprobe_file_identity(const char *path, const char *shown,
+				struct build_uprobe_target *ut)
+{
+	__u8 *content = NULL;
+	size_t len = 0;
+	int root, fd, err;
+
+	root = open(uprobe_root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+	if (root < 0) {
+		err = -errno;
+		pr_err("%s: cannot open the uprobe root %s: %s", build_cmd, uprobe_root,
+		       strerror(-err));
+		return err;
+	}
+	fd = open_beneath(root, path + 1, O_RDONLY | O_NONBLOCK);
+	if (fd == -ELOOP)
+		uprobe_link_refused(root, path);
+	else if (fd < 0)
+		pr_err("%s: cannot open uprobe target %s: %s", build_cmd, shown,
+		       strerror(-fd));
+	close(root);
+	if (fd < 0)
+		return fd;
+	err = read_fd(fd, shown, UPATCH_UPROBE_FILE_SIZE_MAX, &content, &len);
+	close(fd);
+	if (err) {
+		pr_err("%s: cannot read uprobe target %s: %s", build_cmd, shown,
+		       strerror(-err));
+		return err;
+	}
+	ut->file_size = len;
+	err = sha256_buffer(content, len, ut->file_sha256);
+	xfree(content, len + 1);
+	return err;
+}
 
 static void free_uprobe_targets(struct build_uprobe_target *targets,
 				__u32 nr_targets, __u32 nr_progs)
@@ -820,6 +917,38 @@ static size_t uprobe_targets_block_len(const struct build_uprobe_target *targets
 		len = size_add(len, record_len);
 	}
 	return len;
+}
+
+static size_t uprobe_files_block_len(__u32 nr_targets)
+{
+	return size_add(sizeof(struct upatch_uprobe_files),
+			size_mul(nr_targets, sizeof(struct upatch_uprobe_file)));
+}
+
+/* The targets are in rising prog_idx order, as the reader requires. */
+static void write_uprobe_files(__u8 *cursor,
+			       const struct build_uprobe_target *targets,
+			       __u32 nr_targets)
+{
+	struct upatch_uprobe_files header = {
+		.magic = cpu_to_le32(UPATCH_UPROBE_FILE_MAGIC),
+		.version = cpu_to_le32(UPATCH_UPROBE_FILE_VERSION),
+		.nr_files = cpu_to_le32(nr_targets),
+	};
+	__u32 i;
+
+	memcpy(cursor, &header, sizeof(header));
+	cursor += sizeof(header);
+	for (i = 0; i < nr_targets; i++) {
+		struct upatch_uprobe_file record = {
+			.prog_idx = cpu_to_le32(targets[i].prog_idx),
+			.size = cpu_to_le64(targets[i].file_size),
+		};
+
+		memcpy(record.sha256, targets[i].file_sha256, sizeof(record.sha256));
+		memcpy(cursor, &record, sizeof(record));
+		cursor += sizeof(record);
+	}
 }
 
 static __u8 *write_uprobe_targets(__u8 *cursor, const struct build_uprobe_target *targets,
@@ -1015,6 +1144,37 @@ static bool object_has_map(struct bpf_object *obj, const char *want)
 			return true;
 	}
 	return false;
+}
+
+/* The maps of bpf/lib/policy.h, which a load binds to shirudo's own. */
+static bool map_is_shared_policy(const char *name)
+{
+	return !strcmp(name, "shirudo_task_policy") ||
+	       !strcmp(name, "shirudo_sock_policy");
+}
+
+/*
+ * The kernel keeps BPF_OBJ_NAME_LEN - 1 bytes of a map's name, and a
+ * load pins each map under the name the kernel kept: a longer name
+ * would be known by a cut one, and two that start alike would share a
+ * pin, so that one of the maps went unpinned.
+ */
+static int check_map_names(struct bpf_object *obj)
+{
+	struct bpf_map *m;
+
+	bpf_object__for_each_map(m, obj) {
+		const char *name = bpf_map__name(m);
+
+		if (bpf_map__is_internal(m) || map_is_shared_policy(name))
+			continue;
+		if (strlen(name) >= BPF_OBJ_NAME_LEN) {
+			pr_err("map %s: the kernel keeps %d characters of a map name; name it in %d or fewer",
+			       name, BPF_OBJ_NAME_LEN - 1, BPF_OBJ_NAME_LEN - 1);
+			return -ENAMETOOLONG;
+		}
+	}
+	return 0;
 }
 
 static bool fixed_cstr_nonempty(const char *s, size_t n)
@@ -1643,6 +1803,8 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 			err = resolve_single_uprobe(sec, kind, target, uprobe_src,
 						    &md->progs[i], &ut->path,
 						    &ut->path_len, &ut->elf);
+			if (!err && uprobe_root)
+				err = uprobe_file_identity(ut->path, ut->path, ut);
 			if (err)
 				goto err_free;
 			i++;
@@ -1684,6 +1846,8 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 					       strerror(-err));
 			}
 			uprobe_read_close(&rd);
+			if (!err && uprobe_root)
+				err = uprobe_file_identity(ut->path, ut->path, ut);
 			if (err)
 				goto err_free;
 		} else if (kind_is_usdt(kind)) {
@@ -1701,6 +1865,8 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 			nr_uprobe_targets++;
 			err = resolve_usdt(sec, ut->path, md->progs[i].target, uprobe_src, i,
 					   &ut->elf, &usdt);
+			if (!err && uprobe_root)
+				err = uprobe_file_identity(ut->path, ut->path, ut);
 			if (err)
 				goto err_free;
 		} else if (kind_is_kprobe_multi(kind)) {
@@ -1768,6 +1934,11 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 		err = -EOVERFLOW;
 		goto err_free;
 	}
+	if (nr_uprobe_targets && uprobe_root &&
+	    check_add_overflow(len, uprobe_files_block_len(nr_uprobe_targets), &len)) {
+		err = -EOVERFLOW;
+		goto err_free;
+	}
 	if (len > UINT32_MAX) {
 		err = -EOVERFLOW;
 		goto err_free;
@@ -1789,7 +1960,10 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 		if (nr_kprobe_targets)
 			cursor = write_kprobe_targets(cursor, kprobe_targets, nr_kprobe_targets);
 		if (usdt.nr_targets)
-			write_usdt_specs(cursor, &usdt);
+			cursor = write_usdt_specs(cursor, &usdt);
+		/* The UPUF block ends the metadata, after any UPUS block. */
+		if (nr_uprobe_targets && uprobe_root)
+			write_uprobe_files(cursor, uprobe_targets, nr_uprobe_targets);
 	}
 
 	*out = md;
@@ -1970,6 +2144,9 @@ static int finalize_object(struct bpf_object *obj, const char *out_path,
 		nr_progs++;
 
 	if (!(flags & DIRECTIVE_UNLOAD)) {
+		err = check_map_names(obj);
+		if (err)
+			goto out;
 		err = set_target_attach_types(obj);
 		if (err)
 			goto out;
@@ -2339,15 +2516,17 @@ int build_package_unload(const char *upatch_name,
 }
 
 /*
- * A Java upatch has no loader: its data is the signed sections alone,
- * NAME and PTYP, then the jar of a load or the digest an unload expects.
- * The target verifies the signature over that data in userspace.
+ * A runtime upatch has no loader: its data is the signed sections alone,
+ * NAME and PTYP, then the payload of a load, a Java one's jar, or the
+ * digest an unload expects. The target verifies the signature over that
+ * data in userspace.
  */
-static int finalize_java(const char *out_path, const char *upatch_name,
-			 __u32 flags, const struct signed_section *payload,
-			 const char *pkey_path, const char *cert_path)
+static int finalize_runtime(const char *out_path, const char *upatch_name,
+			    __u32 payload_type, __u32 flags,
+			    const struct signed_section *payload,
+			    const char *pkey_path, const char *cert_path)
 {
-	__le32 type = cpu_to_le32(UPATCH_TYPE_JAVA);
+	__le32 type = cpu_to_le32(payload_type);
 	char signed_name[UPATCH_NAME_MAX] = {};
 	__u32 signed_data_len = 0, data_off;
 	struct signed_section sections[3];
@@ -2389,12 +2568,14 @@ static int finalize_java(const char *out_path, const char *upatch_name,
 	if (check_add_overflow(sizeof(hdr), sio.signature_sz, &data_off) ||
 	    data_off > UPATCH_FILE_MAX ||
 	    signed_data_len > UPATCH_FILE_MAX - data_off) {
-		pr_err("%s: the jar and its signature do not fit a upatch of %u bytes",
-		       upatch_name, UPATCH_FILE_MAX);
+		pr_err("%s: the %s and its signature do not fit a upatch of %u bytes",
+		       upatch_name,
+		       payload_type == UPATCH_TYPE_JAVA ? "jar" : "payload",
+		       UPATCH_FILE_MAX);
 		err = -E2BIG;
 		goto out;
 	}
-	err = pack_header(&hdr, upatch_name, UPATCH_TYPE_JAVA, flags,
+	err = pack_header(&hdr, upatch_name, payload_type, flags,
 			  sio.payload_sha256, 0, 0,
 			  (__u32)sizeof(hdr), (__u32)sio.signature_sz,
 			  data_off, signed_data_len, 0, 0, 0, 0);
@@ -2402,11 +2583,20 @@ static int finalize_java(const char *out_path, const char *upatch_name,
 		err = write_artifact(out_path, &hdr, NULL, 0, sig_buf,
 				     sio.signature_sz, signed_data,
 				     signed_data_len);
-	if (!err && build_cmd_reports)
-		pr_info("%s: wrote %s, %s %s, a Java agent of %u bytes",
-			build_cmd, out_path,
-			(flags & DIRECTIVE_UNLOAD) ? "unload directive of" :
-			"upatch", upatch_name, signed_data_len);
+	if (!err && build_cmd_reports) {
+		const char *kind = (flags & DIRECTIVE_UNLOAD) ?
+				   "unload directive of" : "upatch";
+
+		if (payload_type == UPATCH_TYPE_JAVA)
+			pr_info("%s: wrote %s, %s %s, a Java agent of %u bytes",
+				build_cmd, out_path, kind, upatch_name,
+				signed_data_len);
+		else
+			pr_info("%s: wrote %s, %s %s, a %s patch of %u bytes",
+				build_cmd, out_path, kind, upatch_name,
+				runtime_type_display(payload_type),
+				signed_data_len);
+	}
 out:
 	xfree(sig_buf, MAX_SIG_SIZE);
 	xfree(signed_data, signed_data_len);
@@ -2434,49 +2624,73 @@ static int check_agent_jar(const char *path, const __u8 *buf, size_t len)
 	return err;
 }
 
-int build_package_java_load(const char *jar_path, const char *out_path,
-			    const char *upatch_name,
-			    const char *pkey_path, const char *cert_path)
+/* The jar of a Java upatch, refused unless a JVM takes it as an agent. */
+static int java_payload_read(const char *path, __u8 **buf, size_t *len)
 {
-	struct signed_section jar;
+	int err;
+
+	err = read_file(path, UPATCH_FILE_MAX, buf, len);
+	if (err) {
+		pr_err("%s: read %s: %s", build_cmd, path, strerror(-err));
+		return err;
+	}
+	err = check_agent_jar(path, *buf, *len);
+	if (err) {
+		xfree(*buf, *len + 1);
+		*buf = NULL;
+	}
+	return err;
+}
+
+int build_package_runtime_load(__u32 type, const char *path,
+			       const char *out_path, const char *upatch_name,
+			       const char *pkey_path, const char *cert_path)
+{
+	struct signed_section payload;
 	size_t len = 0;
 	__u8 *buf;
 	int err;
 
+	if (!upatch_type_runtime(type))
+		return -EINVAL;
 	err = check_upatch_name(upatch_name);
 	if (err)
 		return err;
-	err = read_file(jar_path, UPATCH_FILE_MAX, &buf, &len);
-	if (err) {
-		pr_err("%s: read %s: %s", build_cmd, jar_path, strerror(-err));
-		return err;
-	}
-	err = check_agent_jar(jar_path, buf, len);
+	err = type == UPATCH_TYPE_JAVA ? java_payload_read(path, &buf, &len) :
+	      runtime_payload_read(type, upatch_name, path, &buf, &len);
 	if (err)
+		return err;
+	if (len > UPATCH_FILE_MAX) {
+		err = -EFBIG;
 		goto out;
-	jar = (struct signed_section){ UPATCH_SECTION_JAR, buf, (__u32)len };
-	err = finalize_java(out_path, upatch_name, 0, &jar, pkey_path,
-			    cert_path);
+	}
+	payload = (struct signed_section){
+		UPATCH_SECTION_JAR, buf, (__u32)len,
+	};
+	err = finalize_runtime(out_path, upatch_name, type, 0, &payload,
+			       pkey_path, cert_path);
 out:
 	xfree(buf, len + 1);
 	return err;
 }
 
-int build_package_java_unload(const char *upatch_name,
-			      const __u8 payload_sha256[32],
-			      const char *out_path,
-			      const char *pkey_path, const char *cert_path)
+int build_package_runtime_unload(__u32 type, const char *upatch_name,
+				 const __u8 payload_sha256[32],
+				 const char *out_path,
+				 const char *pkey_path, const char *cert_path)
 {
 	struct signed_section unload = {
 		UPATCH_SECTION_UNLOAD, payload_sha256, UPATCH_PAYLOAD_HASH_LEN,
 	};
 	int err;
 
+	if (!upatch_type_runtime(type))
+		return -EINVAL;
 	err = check_upatch_name(upatch_name);
 	if (err)
 		return err;
-	return finalize_java(out_path, upatch_name, DIRECTIVE_UNLOAD, &unload,
-			     pkey_path, cert_path);
+	return finalize_runtime(out_path, upatch_name, type, DIRECTIVE_UNLOAD,
+				&unload, pkey_path, cert_path);
 }
 
 static bool is_bpf_object(__u8 *buf, size_t len)

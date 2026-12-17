@@ -23,7 +23,7 @@ Usage
                          [--ak-name <name>] [--ek-name <name>]
                          [--expect-credential <credential>]
                          [--cert <cert.der>]... [--upatch <file.upatch>]...
-                         [--expect [java:]<name>=<digest>]... [--tree-root <digest>]
+                         [--expect [<type>:]<name>=<digest>]... [--tree-root <digest>]
                          [--expect-chain <register>] [--allow-runtime-events]
                          [--expect-config-root <root>
                           (--expect-config-pcr <pcr> | --expect-config-nvpcr <name>)]
@@ -116,9 +116,11 @@ Options
        upatch name once across ``--upatch`` and ``--expect``. Needs
        ``--cert``.
    * - ``--expect``
-     - ``[java:]<name>=<digest>``
-     - An archived upatch by name and payload digest, ``java:`` before
-       the name for a Java upatch. Repeatable. The name is one a upatch
+     - ``[<type>:]<name>=<digest>``
+     - An archived upatch by name and payload digest, its type before
+       the name for a runtime one: ``java:`` for a Java upatch,
+       ``python:``, ``node:`` or ``php:`` for a
+       runtime patch. Repeatable. The name is one a upatch
        can have, see :doc:`/concepts/upatches-and-packages`, and comes
        once. Needs ``--cert``.
    * - ``--tree-root``

@@ -150,8 +150,9 @@ shirudo
 - Check the BPF stack use of shirudo's programs and of ``kernel-obs``
   against the 512 bytes of riscv64.
 - Let ``kprobe`` upatches build for more than one architecture.
-  ``shirudo build`` passes no ``__TARGET_ARCH_*`` define, so the source
-  picks one, as the ``kernel-cve`` detectors pick x86-64.
+  ``shirudo build`` defines ``__TARGET_ARCH_*`` for the architecture it
+  runs on, but the ``kernel-cve`` detectors still pick x86-64
+  themselves.
 
 Linux kernel
 ~~~~~~~~~~~~

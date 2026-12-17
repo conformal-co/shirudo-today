@@ -169,8 +169,8 @@ The maps and the predicate are the shipped detector's. ``activity`` counts
 every call, which shows that the upatch is attached and the path is in
 use. ``hits`` counts the calls the fix rejects. Per-CPU counters need no
 locking. The section name and the ``BPF_PROG`` prototype are what changed
-from the ``kprobe`` version, which also needs a ``__TARGET_ARCH_*`` define
-to read arguments from registers.
+from the ``kprobe`` version, which reads its arguments from registers
+by the ``__TARGET_ARCH_*`` macro the build defines.
 
 Build and sign it
 -----------------

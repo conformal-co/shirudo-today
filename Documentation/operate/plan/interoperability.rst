@@ -366,7 +366,10 @@ Other LSMs
    that confines shirudo's processes must allow what they use, among it
    ``bpf()``, mounts under ``/run/shirudo``, loop and device-mapper
    devices, the ``.bpf`` and ``.dm-verity`` keyrings, the TPM device and
-   the ``security.bpf.shirudo`` extended attributes.
+   the ``security.bpf.shirudo`` extended attributes. Under SELinux it
+   must also allow relabeling ``/run/shirudo-runtime`` and
+   ``/run/shirudo-java`` to ``lib_t``
+   (:doc:`/upatches/write/runtime-patches`).
 :What to do: Run no other LSM whose policy root can change at runtime.
    Choose the order by which LSM you want to account for refusals.
 

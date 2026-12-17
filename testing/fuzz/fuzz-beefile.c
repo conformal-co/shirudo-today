@@ -15,6 +15,7 @@
 #include "tools/shirudo-build/bpm.h"
 #include "tools/shirudo-build/compile.h"
 #include "tools/shirudo-build/package.h"
+#include "tools/shirudo-build/runtime.h"
 #include "tools/shirudo-build/vmlinux.h"
 
 /* What bpm build does with a parsed Beefile is out of reach from here. */
@@ -34,6 +35,10 @@ int build_bpm_tree(int argc, const char **argv)
 int build_check_keys(const char *pkey, const char *cert)
 {
 	return -ENOSYS;
+}
+
+void build_set_uprobe_root(const char *root)
+{
 }
 
 int build_compile(const char *source, const char *output,
@@ -64,19 +69,25 @@ int build_package_unload(const char *name,
 	return -ENOSYS;
 }
 
-int build_package_java_load(const char *jar_path, const char *out_upatch,
-			    const char *upatch_name,
-			    const char *pkey_path, const char *cert_path)
+int build_package_runtime_load(__u32 type, const char *path,
+			       const char *out_upatch, const char *upatch_name,
+			       const char *pkey_path, const char *cert_path)
 {
 	return -ENOSYS;
 }
 
-int build_package_java_unload(const char *name,
-			      const __u8 payload_sha256[32],
-			      const char *out_upatch,
-			      const char *pkey_path, const char *cert_path)
+int build_package_runtime_unload(__u32 type, const char *name,
+				 const __u8 payload_sha256[32],
+				 const char *out_upatch,
+				 const char *pkey_path, const char *cert_path)
 {
 	return -ENOSYS;
+}
+
+/* The Beefile parser asks only whether a source fits its type. */
+bool runtime_source_ok(__u32 type, const char *path)
+{
+	return true;
 }
 
 int build_package_patch_rodata(const char *input, const char *output,

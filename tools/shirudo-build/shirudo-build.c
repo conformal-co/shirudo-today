@@ -26,6 +26,7 @@
 #include "image.h"
 #include "malloc.h"
 #include "package.h"
+#include "runtime.h"
 #include "paths.h"
 #include "sign.h"
 #include "upatch.h"
@@ -47,10 +48,12 @@ enum build_opt {
 	BUILD_UNLOAD,
 	BUILD_PAYLOAD_SHA256,
 	BUILD_JAVA,
+	BUILD_TYPE,
 	BUILD_BPF,
 	BUILD_EMIT_ARTIFACTS,
 	BUILD_SYSROOT,
 	BUILD_UPROBE_FILE,
+	BUILD_UPROBE_ROOT,
 };
 
 static const struct opt_spec build_opts[] = {
@@ -79,7 +82,12 @@ static const struct opt_spec build_opts[] = {
 		"/var/lib/shirudo/upatches/<name>.upatch gives otherwise" },
 	[BUILD_JAVA] = { "--java", 0, 0, NULL,
 		"with --unload and --payload-sha256, sign the directive of a "
-		"Java upatch, which the archive tells otherwise" },
+		"Java upatch, which the archive tells otherwise; --type java" },
+	[BUILD_TYPE] = { "--type", 0, 0, "<type>",
+		"the runtime type, java, python, node or php: "
+		"needed for a .zip or .tar, which is php, and with "
+		"--unload and --payload-sha256 for a runtime upatch's "
+		"directive; a .jar, .py or .js tells it otherwise" },
 	[BUILD_BPF] = { "--bpf", 0, 0, NULL,
 		"embed an unsigned BPF ELF object without a loader" },
 	[BUILD_EMIT_ARTIFACTS] = { "--emit-artifacts", 0, 0, NULL,
@@ -91,6 +99,10 @@ static const struct opt_spec build_opts[] = {
 	[BUILD_UPROBE_FILE] = { "--uprobe-file", 0, OPT_REPEAT,
 		"<path>=<file>", "read <file> for the uprobe binary <path>, "
 		"over --sysroot (repeatable)" },
+	[BUILD_UPROBE_ROOT] = { "--uprobe-root", 0, 0, "<dir>",
+		"as --sysroot, and bind each uprobe to the SHA-256 of the "
+		"file it read under <dir>, so that it attaches to that "
+		"content on the host and in containers" },
 };
 
 static const struct help_section build_sections[] = {
@@ -98,15 +110,19 @@ static const struct help_section build_sections[] = {
 };
 
 static const struct help build_help = {
-	.usage	    = "shirudo build <input.bpf.c|.bpf.o|.jar> "
+	.usage	    = "shirudo build <input.bpf.c|.bpf.o|.jar|.py|.js> "
+		      "[-o <path>] [options]\n"
+		      "       shirudo build <input.zip|.tar> --type php "
 		      "[-o <path>] [options]\n"
 		      "       shirudo build --unload <upatch-name> "
 		      "[-o <path>] [options]",
-	.summary    = "Compile a .bpf.c, or take a .bpf.o or a Java agent "
-		      ".jar, and sign it into a\n.upatch, or sign the UNLOAD "
-		      "directive of a loaded upatch.\nprobe.bpf.c becomes "
-		      "probe.bpf.upatch, agent.jar agent.upatch. Runs on the\n"
-		      "operator host, with the signing key.",
+	.summary    = "Compile a .bpf.c, or take a .bpf.o, a Java agent "
+		      ".jar or a runtime patch, and sign it\ninto a .upatch, "
+		      "or sign the UNLOAD directive of a loaded upatch.\n"
+		      "probe.bpf.c becomes probe.bpf.upatch, agent.jar "
+		      "agent.upatch,\npython-runtime.py "
+		      "python-runtime.upatch. Runs on the operator host, with "
+		      "the signing key.",
 	.sections   = build_sections,
 	.n_sections = ARRAY_SIZE(build_sections),
 	.footer	    = "Examples:\n"
@@ -128,8 +144,13 @@ static int derive_output(const char *input, char *buf, size_t buf_sz)
 	if (name_has_suffix(input, stem, ".c") ||
 	    name_has_suffix(input, stem, ".o"))
 		stem -= 2;
-	else if (name_has_suffix(input, stem, ".jar"))
+	else if (name_has_suffix(input, stem, ".jar") ||
+		 name_has_suffix(input, stem, ".zip") ||
+		 name_has_suffix(input, stem, ".tar"))
 		stem -= 4;
+	else if (name_has_suffix(input, stem, ".py") ||
+		 name_has_suffix(input, stem, ".js"))
+		stem -= 3;
 
 	if (strsprintf(buf, buf_sz, "%.*s.upatch", (int)stem, input) < 0)
 		return -ENAMETOOLONG;
@@ -225,7 +246,9 @@ static int build_upatch_main(int argc, const char **args,
 	char name_buf[256];
 	const char *bpf_o;
 	int emit_artifacts = 0;
-	bool java = false, bpf = false;
+	__u32 runtime_type = 0, source_type = 0;
+	const char *uprobe_root = NULL;
+	bool java_flag = false, bpf = false, runtime_input;
 	int pkey_explicit = 0;
 	int cert_explicit = 0;
 	struct opt_parser p;
@@ -264,7 +287,15 @@ static int build_upatch_main(int argc, const char **args,
 			payload_sha256_hex = p.value;
 			break;
 		case BUILD_JAVA:
-			java = true;
+			runtime_type = UPATCH_TYPE_JAVA;
+			java_flag = true;
+			break;
+		case BUILD_TYPE:
+			if (upatch_type_parse(p.value, &runtime_type) ||
+			    !upatch_type_runtime(runtime_type)) {
+				opt_usage(&p, "--type takes java, python, node or php");
+				return EXIT_USAGE;
+			}
 			break;
 		case BUILD_BPF:
 			bpf = true;
@@ -273,6 +304,10 @@ static int build_upatch_main(int argc, const char **args,
 			emit_artifacts = 1;
 			break;
 		case BUILD_SYSROOT:
+			if (uprobe_root) {
+				opt_usage(&p, "--uprobe-root reads under its own directory; it takes no --sysroot");
+				return EXIT_USAGE;
+			}
 			ret = uprobe_source_set_sysroot(usrc, p.value);
 			if (ret) {
 				pr_err("build: --sysroot %s: %s", p.value,
@@ -291,6 +326,20 @@ static int build_upatch_main(int argc, const char **args,
 				       strerror(-ret));
 				return 1;
 			}
+			break;
+		case BUILD_UPROBE_ROOT:
+			if (usrc->sysroot || uprobe_root) {
+				opt_usage(&p, "--uprobe-root reads under its own directory; it takes no --sysroot");
+				return EXIT_USAGE;
+			}
+			ret = uprobe_source_set_sysroot(usrc, p.value);
+			if (ret) {
+				pr_err("build: --uprobe-root %s: %s", p.value,
+				       strerror(-ret));
+				return 1;
+			}
+			uprobe_root = p.value;
+			build_set_uprobe_root(uprobe_root);
 			break;
 		case OPT_ARG:
 			if (input) {
@@ -311,23 +360,30 @@ static int build_upatch_main(int argc, const char **args,
 		return EXIT_USAGE;
 	}
 	if (!unload_name && !input) {
-		opt_usage(&p, "takes <input.bpf.c|.bpf.o|.jar> or --unload <upatch-name>");
+		opt_usage(&p, "takes <input.bpf.c|.bpf.o|.jar|.py|.js|.zip|.tar> or --unload <upatch-name>");
 		return EXIT_USAGE;
 	}
-	if (java && (!unload_name || !payload_sha256_hex)) {
+	if (java_flag && (!unload_name || !payload_sha256_hex)) {
 		opt_usage(&p, "--java takes --unload and --payload-sha256");
 		return EXIT_USAGE;
 	}
-	if (bpf && (unload_name ||
-		    name_has_suffix(input, strlen(input), ".jar") ||
+	runtime_input = input && (runtime_type ||
+				  !runtime_type_of_source(input, &source_type) ||
+				  name_has_suffix(input, strlen(input), ".zip") ||
+				  name_has_suffix(input, strlen(input), ".tar"));
+	if (bpf && (unload_name || runtime_input ||
 		    usrc->nr_files || usrc->sysroot ||
 		    keys_dir_arg || pkey_explicit || cert_explicit)) {
-		opt_usage(&p, "--bpf takes a BPF input without --sysroot, --uprobe-file, --keys-dir, --key or --cert");
+		opt_usage(&p, "--bpf takes a BPF input without --sysroot, --uprobe-file, --uprobe-root, --keys-dir, --key or --cert");
 		return EXIT_USAGE;
 	}
-	if ((usrc->nr_files || usrc->sysroot) &&
-	    (unload_name || name_has_suffix(input, strlen(input), ".jar"))) {
-		opt_usage(&p, "--sysroot and --uprobe-file go with a .bpf.c or .bpf.o input");
+	/* A UPUF record binds the file under the root, so read that file too. */
+	if (uprobe_root && usrc->nr_files) {
+		opt_usage(&p, "--uprobe-root binds the files under its directory; it takes no --uprobe-file");
+		return EXIT_USAGE;
+	}
+	if ((usrc->nr_files || usrc->sysroot) && (unload_name || runtime_input)) {
+		opt_usage(&p, "--sysroot, --uprobe-file and --uprobe-root go with a .bpf.c or .bpf.o input");
 		return EXIT_USAGE;
 	}
 
@@ -385,7 +441,8 @@ static int build_upatch_main(int argc, const char **args,
 			if (upatch_open(archive, &u) == 0) {
 				memcpy(payload_sha256, u.hdr.payload_sha256,
 				       sizeof(payload_sha256));
-				java = u.hdr.type == UPATCH_TYPE_JAVA;
+				if (upatch_type_runtime(u.hdr.type))
+					runtime_type = u.hdr.type;
 				upatch_close(&u);
 				pr_info("%s: --payload-sha256 derived from archive %s",
 					build_cmd, archive);
@@ -406,10 +463,11 @@ static int build_upatch_main(int argc, const char **args,
 			output = output_buf;
 		}
 
-		if (java)
-			ret = build_package_java_unload(unload_name,
-							payload_sha256, output,
-							pkey, cert);
+		if (runtime_type)
+			ret = build_package_runtime_unload(runtime_type,
+							   unload_name,
+							   payload_sha256,
+							   output, pkey, cert);
 		else
 			ret = build_package_unload(unload_name, payload_sha256,
 						   output, pkey, cert);
@@ -446,8 +504,15 @@ static int build_upatch_main(int argc, const char **args,
 		name = name_buf;
 	}
 
-	if (name_has_suffix(input, strlen(input), ".jar")) {
-		ret = build_package_java_load(input, output, name, pkey, cert);
+	if (!runtime_type && runtime_type_of_source(input, &runtime_type) &&
+	    (name_has_suffix(input, strlen(input), ".zip") ||
+	     name_has_suffix(input, strlen(input), ".tar"))) {
+		opt_usage(&p, "an archive takes --type php");
+		return EXIT_USAGE;
+	}
+	if (runtime_type) {
+		ret = build_package_runtime_load(runtime_type, input, output,
+						 name, pkey, cert);
 		if (ret == 0 && emit_artifacts)
 			printf("emitted:\n  upatch: %s\n", output);
 		return ret ? 1 : 0;
@@ -490,7 +555,8 @@ static int build_upatch_main(int argc, const char **args,
 	} else if (name_has_suffix(input, strlen(input), ".o")) {
 		bpf_o = input;		/* decoder paths resolve from the cwd */
 	} else {
-		pr_err("%s: input must be .bpf.c, .bpf.o or .jar", build_cmd);
+		pr_err("%s: input must be .bpf.c, .bpf.o, .jar, .py, .js, .zip or .tar",
+		       build_cmd);
 		return 2;
 	}
 

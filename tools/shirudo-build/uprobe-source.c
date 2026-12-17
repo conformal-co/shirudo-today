@@ -100,6 +100,15 @@ int uprobe_source_set_sysroot(struct uprobe_source *src, const char *dir)
 	return 0;
 }
 
+void uprobe_source_clear_sysroot(struct uprobe_source *src)
+{
+	xstrfree(src->sysroot);
+	src->sysroot = NULL;
+	if (src->sysroot_fd >= 0)
+		close(src->sysroot_fd);
+	src->sysroot_fd = -1;
+}
+
 /*
  * A link inside the sysroot resolves as it would on the target, so an
  * absolute one does not lead back into the build host's root.

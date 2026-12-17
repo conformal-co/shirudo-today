@@ -287,7 +287,7 @@ int bpm_verify_cms_fd(const __u8 *payload, size_t payload_len,
  * its first stray byte, or a base-256 size read as zero, put the next
  * member where no other tar reader would.
  */
-static int bpm_tar_octal(const char *p, size_t n, __u64 *out)
+int bpm_tar_octal(const char *p, size_t n, __u64 *out)
 {
 	size_t i = 0, first;
 	__u64 v = 0;

@@ -24,7 +24,7 @@
 #pragma CPROVER check pop
 
 /* The longest string an event hashes: a upatch of a 256-byte name. */
-#define HASHED_MAX	(sizeof("shirudo-java-unload") + 32 + UPATCH_NAME_MAX)
+#define HASHED_MAX	(sizeof("shirudo-python-unload") + 32 + UPATCH_NAME_MAX)
 
 /* What the last hash was given and gave, and the one before it. */
 static __u8 hashed[HASHED_MAX];
@@ -343,6 +343,8 @@ void harness(void)
 	upatch_event("shirudo-unload");
 	upatch_event("shirudo-java");
 	upatch_event("shirudo-java-unload");
+	upatch_event("shirudo-python-unload");
+	upatch_event("shirudo-php-unload");
 	key_event();
 	tree_event();
 	tree_leave_event();

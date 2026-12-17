@@ -117,9 +117,12 @@ int upatch_first_prog_id(const char *name, __u32 *out)
 	ret = upatch_pins_read(name, &pins);
 	if (ret)
 		return ret;
-	if (!pins.nr_xdp_progs)
+	if (pins.nr_xdp_progs)
+		fd = upatch_xdp_prog_open(name, pins.first_xdp_prog, out);
+	else if (pins.nr_uprobe_progs)
+		fd = upatch_uprobe_prog_open(name, pins.first_uprobe_prog, out);
+	else
 		return -ENOENT;
-	fd = upatch_xdp_prog_open(name, pins.first_xdp_prog, out);
 	if (fd < 0)
 		return fd;
 	close(fd);
@@ -201,6 +204,20 @@ static int xdp_location(const char *name, char *out, size_t cap)
 	else
 		n = strsprintf(out, cap, "xdp/%s (+%u)", links.device,
 			       links.live - 1);
+	return n < 0 ? -E2BIG : 0;
+}
+
+/* An upatch whose only links are those of uprobes bound to a file's content. */
+static int uprobe_files_location(const struct upatch_pins *pins, char *out,
+				 size_t cap)
+{
+	int n;
+
+	if (!pins->nr_uprobe_files)
+		n = strsprintf(out, cap, "uprobe (waiting for its file)");
+	else
+		n = strsprintf(out, cap, "uprobe (%u file%s)", pins->nr_uprobe_files,
+			       pins->nr_uprobe_files == 1 ? "" : "s");
 	return n < 0 ? -E2BIG : 0;
 }
 
@@ -354,6 +371,8 @@ int upatch_resolve_location(struct btf *vbtf, const char *name,
 	if (pins.nr_xdp_progs)
 		return xdp_location(name, out, cap);
 	link_fd = upatch_open_first_link(name);
+	if (link_fd == -ENOENT && pins.nr_uprobe_progs)
+		return uprobe_files_location(&pins, out, cap);
 	if (link_fd < 0)
 		return link_fd;
 	ret = bpf_link_get_info_by_fd(link_fd, &linfo, &len);
@@ -482,7 +501,10 @@ static int walk_link_misses(const char *name, struct misses_walk *w)
 		if (ret)
 			return ret;
 	}
-	return upatch_each_link(name, read_link_misses, w);
+	ret = upatch_each_link(name, read_link_misses, w);
+	if (ret)
+		return ret;
+	return upatch_each_uprobe_file(name, read_link_misses, w);
 }
 
 int upatch_each_link_misses(struct btf *vbtf, const char *name,
@@ -542,6 +564,9 @@ void upatch_loaded_at(const char *name, char *out, size_t cap)
 		return;
 	if (pins.nr_xdp_progs &&
 	    upatch_xdp_prog_pin(dir, sizeof(dir), name, pins.first_xdp_prog))
+		return;
+	if (!pins.nr_xdp_progs && pins.nr_uprobe_progs &&
+	    upatch_uprobe_prog_pin(dir, sizeof(dir), name, pins.first_uprobe_prog))
 		return;
 	if (stat(dir, &st) != 0)
 		return;

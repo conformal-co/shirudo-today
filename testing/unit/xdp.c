@@ -3,6 +3,8 @@
 
 #include <errno.h>
 #include <net/if.h>
+#include <sched.h>
+#include <sys/stat.h>
 #include <linux/devlink.h>
 #include <linux/genetlink.h>
 #include <linux/netdev.h>
@@ -356,6 +358,31 @@ static void the_network_namespace_is_known(void)
 	EXPECT_TRUE(ret == 0 || ret == -EXDEV);
 }
 
+#ifdef CONFIG_STOCK_KERNEL
+/* PROC_PID_INIT_INO, fixed since Linux 3.8, unlike the network one. */
+#define PID_NS_INIT_INO	0xEFFFFFFCU
+
+static void the_host_network_namespace_is_initial(void)
+{
+	struct stat self, init, pid;
+
+	if (stat("/proc/self/ns/net", &self) || stat("/proc/1/ns/net", &init) ||
+	    stat("/proc/self/ns/pid", &pid))
+		unit_skip("no /proc/<pid>/ns");
+	if (pid.st_ino != PID_NS_INIT_INO || self.st_ino != init.st_ino ||
+	    self.st_dev != init.st_dev)
+		unit_skip("not in the host's pid and network namespaces");
+	EXPECT_EQ(netns_initial(), 0);
+}
+
+static void a_new_network_namespace_is_not_initial(void)
+{
+	if (unshare(CLONE_NEWNET))
+		unit_skip("cannot make a network namespace");
+	EXPECT_EQ(netns_initial(), -EXDEV);
+}
+#endif
+
 static void kernel_discovery_revalidates_devices(void)
 {
 	struct xdp_device *devices = NULL;
@@ -394,6 +421,10 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(device_features_are_checked),
 	UNIT_CASE(link_messages_are_checked),
 	UNIT_CASE(the_network_namespace_is_known),
+#ifdef CONFIG_STOCK_KERNEL
+	UNIT_CASE(the_host_network_namespace_is_initial),
+	UNIT_CASE(a_new_network_namespace_is_not_initial),
+#endif
 	UNIT_CASE(kernel_discovery_revalidates_devices),
 	{}
 };

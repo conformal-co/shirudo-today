@@ -516,7 +516,14 @@ for a upatch of no attach kind the kernel counts skipped runs of, such
 as ``lsm``, ``xdp`` or a uprobe, and ``?`` when they cannot be read. A count that grows means the upatch misses
 events it is meant to see; :ref:`runs-the-kernel-skips` says when that
 happens, and ``shirudo upatch get`` splits the count by program. A
-loaded Java agent follows them with the location ``java``, no maps and
+upatch whose only programs are uprobes bound to a file's content shows
+``uprobe (<n> files)`` as its location, the files it is attached to on
+the host and in containers, and ``uprobe (waiting for its file)`` while
+there is none, as after a boot before the first container runs:
+loaded, and not mitigating anything yet
+(:doc:`/reference/cli/upatch-reconcile`). A
+loaded Java agent or runtime patch follows them with its type as the
+location, ``java``, ``python``, ``node`` or ``php``, no maps and
 ``none`` for ``MISSED``. ``Loaded upatches (0):`` followed by
 ``none`` means nothing is loaded.
 

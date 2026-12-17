@@ -97,7 +97,12 @@ const void *upatch_signature(const struct upatch *u);
 const void *upatch_data(const struct upatch *u);
 
 bool upatch_is_unload(const struct upatch *u);
+/* "bpf", "java", "python", "node" or "php". */
 const char *upatch_type_str(const struct upatch *u);
+/* The name upatch_type_str() gives type, NULL for a type it does not know. */
+const char *upatch_type_name(__u32 type);
+/* The type of such a name into *type: 0, or -EINVAL for none. */
+int upatch_type_parse(const char *name, __u32 *type) __must_check;
 
 bool upatch_has_decoders(const struct upatch *u);
 int upatch_decoder_view(const struct upatch *u, __u32 idx,
@@ -143,7 +148,10 @@ const void *upatch_signed_policy_labels(const struct upatch *u,
  * when there is no type section. It must match the header's type.
  */
 __u32 upatch_signed_type(const struct upatch *u);
-/* The agent .jar of a Java load, NULL where there is none. */
+/*
+ * The payload of a runtime load, the agent .jar of a Java one, NULL where
+ * there is none.
+ */
 const void *upatch_signed_jar(const struct upatch *u, __u32 *len);
 
 /*
@@ -168,6 +176,10 @@ struct prog_spec {
 	__u32 build_id_len;
 	__u64 *uprobe_offsets;
 	__u32 nr_uprobe_offsets;
+	/* From a UPUF record: bound to this content, in whatever root. */
+	bool file_bound;
+	__u64 file_size;
+	__u8 file_sha256[UPATCH_PAYLOAD_HASH_LEN];
 	char *kprobe_sym_buf;
 	size_t kprobe_sym_buf_len;
 	const char **kprobe_syms;

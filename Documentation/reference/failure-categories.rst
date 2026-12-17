@@ -65,6 +65,15 @@ the rest of the artifact in ``parse``, and then goes from
      - A Java load only, in place of ``payload_load`` and
        ``link_create``: writing the jar to
        ``/run/shirudo-java/<name>.jar``.
+   * - ``python_verify``, ``node_verify``, ``php_verify``
+     - A runtime patch of that type, as ``java_verify`` for a Java
+       upatch.
+   * - ``python_install``, ``node_install``, ``php_install``
+     - A runtime patch load of that type, as ``java_install``: its name
+       checked against the other runtimes' loader names and a PHP
+       archive against the canonical tar, then the file written, or the
+       tar extracted and its tree renamed into place, under
+       ``/run/shirudo-runtime/<type>/``.
    * - ``payload_load``
      - ``BPF_PROG_TEST_RUN`` of the loader, which loads the payload
        programs and maps through the verifier.
@@ -132,7 +141,8 @@ Categories
        target as an incident: :doc:`/operate/troubleshoot/incident-tampered`.
    * - ``not_initialized``
      - ``pre_flight``
-     - No errno. ``upatch reconcile`` ran outside the initial network
+     - No errno, or the errno of a namespace check that could not be
+       made. ``upatch reconcile`` ran outside the initial network
        namespace, or before ``init`` finished on the root file system.
      - Wait for ``shirudo.service``; the timer runs the pass again.
    * - ``eventlog_full``
@@ -151,7 +161,8 @@ Categories
        adds more than its nodes hold stops at that operation until one
        is unloaded or the node follows another tree.
    * - ``parser_rejected``
-     - ``parse``, ``target_verify``, ``java_verify``, ``link_create``
+     - ``parse``, ``target_verify``, ``java_verify``, ``<type>_verify``,
+       ``<type>_install``, ``link_create``
      - - The artifact cannot be read or is malformed: the errno of the
          read.
        - An unsigned BPF object from ``shirudo build --bpf``:
@@ -217,9 +228,10 @@ Categories
        upatch was built for.
      - Rebuild the upatch against the installed binary.
    * - ``signature_rejected``
-     - ``signed_loader_load``, ``java_verify``
+     - ``signed_loader_load``, ``java_verify``, ``<type>_verify``
      - ``EKEYREJECTED``. The kernel rejected the loader's signature, or
-       no enrolled certificate verifies a Java upatch's signature.
+       no enrolled certificate verifies a Java upatch's or a runtime
+       patch's signature.
      - Fetch or rebuild the artifact. Check that the file was not
        modified after signing.
    * - ``signature_unsupported``
@@ -302,6 +314,7 @@ Categories
    * - ``unknown``
      - ``pre_flight``, ``parse``, ``target_verify``,
        ``signed_loader_load``, ``java_verify``, ``java_install``,
+       ``<type>_verify``, ``<type>_install``,
        ``payload_load``, ``link_create``, ``persist``, ``pin``
      - The errno of the call. Any other failure: out of memory, a failed
        hash of the loader, an unclassified attach error, a payload that

@@ -14,6 +14,8 @@
 #include <shirudo/types.h>
 #include <shirudo/upatch.h>
 
+#include "uprobe_target.h"
+
 struct upatch_pins {
 	bool	has_link;
 	__u32	nr_links;
@@ -21,12 +23,19 @@ struct upatch_pins {
 	__u32	last_link;
 	__u32	nr_xdp_progs;
 	__u32	first_xdp_prog;
+	__u32	nr_uprobe_progs;
+	__u32	first_uprobe_prog;
+	__u32	nr_uprobe_files;
 };
 
 void upatch_pins_note(struct upatch_pins *pins, const char *entry);
 bool upatch_pins_loaded(const struct upatch_pins *pins);
 
-/* Whether the pins are the links of a upatch of nr_attach non-XDP programs. */
+/*
+ * Whether the pins are the links of a upatch of nr_attach programs that
+ * each have one link: not XDP, and not a uprobe bound to a file's
+ * content, whose links come and go with devices and files.
+ */
 bool upatch_pins_complete(const struct upatch_pins *pins, __u32 nr_attach);
 
 /*
@@ -69,6 +78,31 @@ int upatch_xdp_prog_pin(char *out, size_t cap, const char *name, __u32 index);
  * -ESTALE when the pin holds a program that is not XDP.
  */
 int upatch_xdp_prog_open(const char *name, __u32 index, __u32 *id);
+
+/*
+ * The pin that keeps program index of name loaded, a uprobe bound to a
+ * file's content, whatever files it is attached to: 0 or -ENAMETOOLONG.
+ */
+int upatch_uprobe_prog_pin(char *out, size_t cap, const char *name, __u32 index);
+
+/* The fd of that program, its id in *id, or -errno. */
+int upatch_uprobe_prog_open(const char *name, __u32 index, __u32 *id);
+
+/* The pin of that program's link on the file id: 0 or -ENAMETOOLONG. */
+int upatch_uprobe_file_pin(char *out, size_t cap, const char *name, __u32 index,
+			   const struct uprobe_file_id *id);
+
+/* The file id the pin path of a link on a file names: 0 or -EINVAL. */
+int upatch_uprobe_file_id(const char *pin, struct uprobe_file_id *id);
+
+/*
+ * Calls cb for each pin of a link that a program of name has on a file,
+ * with the program's index, and stops at the first nonzero return, which
+ * it returns; -errno when a read of the directory fails.
+ */
+int upatch_each_uprobe_file(const char *name,
+			    int (*cb)(__u32 index, const char *pin, void *ctx),
+			    void *ctx);
 
 /*
  * The payload hash a load set on the pin directory of name: 0,

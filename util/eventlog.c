@@ -633,6 +633,12 @@ static const struct {
 	{ "upatch_unload",	"unload",	UPATCH_TYPE_SIGNED_BPF,	false },
 	{ "java_load",		"java-load",	UPATCH_TYPE_JAVA,	true },
 	{ "java_unload",	"java-unload",	UPATCH_TYPE_JAVA,	false },
+	{ "python_load",	"python-load",	UPATCH_TYPE_PYTHON,	true },
+	{ "python_unload",	"python-unload", UPATCH_TYPE_PYTHON,	false },
+	{ "node_load",		"node-load",	UPATCH_TYPE_NODE,	true },
+	{ "node_unload",	"node-unload",	UPATCH_TYPE_NODE,	false },
+	{ "php_load",		"php-load",	UPATCH_TYPE_PHP,	true },
+	{ "php_unload",		"php-unload",	UPATCH_TYPE_PHP,	false },
 };
 
 bool eventlog_upatch_kind_parse(const char *kind, size_t len, __u32 *type,

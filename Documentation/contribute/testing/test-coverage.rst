@@ -165,7 +165,10 @@ signed config image.
    * - ``t1009-upatch-isa``
      - The upatch build compiles for BPF instruction set v4, and a
        ``-mcpu`` in ``--extra-cflags`` replaces it; a dense ``switch``
-       compiles to branches, not a table in ``.rodata``
+       compiles to branches, not a table in ``.rodata``; the build
+       defines ``__TARGET_ARCH_*`` for its architecture, which a
+       ``kprobe`` reads its arguments by, and one in ``--extra-cflags``
+       replaces it
    * - ``t1010-test-filter``
      - Script regex matching through ``-t`` and ``TEST_FILTER``, command-line
        precedence, empty and invalid patterns, ordering and failure status
@@ -175,10 +178,10 @@ signed config image.
    * - ``t1011-completion``
      - The bash completion: commands and subcommands from ``--list-cmds``,
        options from ``--list-opts``, a value by its placeholder, the
-       files ``build`` takes, no file for a value or an argument that is
-       not one, the command and subcommand ``help`` takes, and a command
-       without subcommands that answers ``--list-cmds`` with nothing and
-       logs nothing
+       files ``build`` takes, by their extensions, no file for a value or
+       an argument that is not one, the command and subcommand ``help``
+       takes, and a command without subcommands that answers
+       ``--list-cmds`` with nothing and logs nothing
    * - ``t1012-messages-once``
      - A message goes to standard error and to syslog, and to syslog
        alone where standard error is the journal stream
@@ -187,6 +190,21 @@ signed config image.
      - ``make target-deps`` refuses a tarball that does not match the
        recorded SHA-256, an unpinned tpm2-tss key, or a signature that
        does not verify
+   * - ``t1015-upatch-clang``
+     - The upatch build runs the clang ``$CLANG`` names by its absolute
+       path, and refuses a name without a leading ``/`` without searching
+       ``PATH``, and a ``$CLANG`` older than release 18 or one that does
+       not run; where a user and mount namespace can be made, it refuses
+       a clang 14 at ``/usr/bin/clang`` and names the package to install
+       and ``CLANG``
+   * - ``t1016-upatch-map-names``
+     - The upatch build takes a map name of 15 characters and the shared
+       policy maps of ``bpf/lib/policy.h``, and refuses a map name of 16
+   * - ``t1017-uprobe-root-links``
+     - With ``--uprobe-root`` the upatch build takes a uprobe on the
+       file's real path in the root, and refuses one whose path passes a
+       symbolic link there, at the path or on the way, naming the real
+       path it leads to, an absolute link resolved in the root
 
 ``signing`` (2)
 ~~~~~~~~~~~~~~~
@@ -289,6 +307,16 @@ signed config image.
        the programs of a upatch; a missing probe, a binary without a build
        ID, a relative path, a probe without provider or name, other
        ``usdt`` forms and a program without ``usdt.bpf.h`` are refused
+   * - ``t3016-runtime-build``
+     - A Python and a Node.js file sign into a load of their type, a PHP
+       tar and a PHP zip into the canonical tar of one, packed alike
+       each time and again from its own payload, with an unload
+       directive, by ``build`` and by ``bpm build``; a loader name of
+       another runtime, a type the extension contradicts, an archive
+       without ``--type``, a loader archive without its entry file, a
+       member outside the tree or a link, a path that is a file and a
+       directory, a Beefile source of another type and a header
+       relabelled another runtime are refused
    * - ``t3022-plain-bpf-build``
      - ``build --bpf`` writes the header of an unsigned BPF object and
        the object's bytes as they were, and refuses ``--keys-dir``,
@@ -1426,20 +1454,27 @@ The unit suites in :src:`testing/unit/` cover these modules in
 ``chain_history``, ``conditions``, ``config_update``, ``crypto_openssl``,
 ``curl``, ``enroll``, ``eventlog``, ``format``, ``hex``, ``http``,
 ``identity``, ``image_cache``, ``io``,
-``java_agent``, ``json``, ``kconfig``, ``kernel_abi``,
+``json``, ``kconfig``, ``kernel_abi``,
 ``keepalive``, ``keepalive_quote``, ``kernel_build_id``,
 ``kernel_prereq``, ``kernel_release``, ``keys``, ``log``, ``measured``,
-``options``, ``paths``, ``report``, ``seal``, ``sign``,
+``options``, ``paths``, ``report``, ``runtime_agent``, ``runtime_tar``,
+``runtime_tree``, ``seal``, ``selinux``, ``sign``,
 ``stock_kernel`` (stock profile only), ``string``, ``sysinfo``, ``tenant``,
 ``timefmt``, ``tpm``, ``tree_service``, ``upatch``, ``upatch_decode``,
 ``upatch_files``, ``upatch_maps``, ``upatch_pins``, ``upatch_resolve``,
-``upatch_usdt``, ``upatch_verify``, ``usdt`` and ``xdp``, and
+``upatch_usdt``, ``upatch_verify``, ``uprobe_target``, ``usdt`` and
+``xdp``, and
 ``overflow`` the arithmetic of
 :src:`include/shirudo/overflow.h`. ``jar`` covers the
 ``shirudo-build`` checks of a Java agent's jar in
 :src:`tools/shirudo-build/jar.c`: stored and deflated manifests, a
 missing or empty ``Premain-Class``, one outside the main section, and
-every truncation and byte flip of a jar. ``tree_snapshot`` covers the
+every truncation and byte flip of a jar. ``runtime_payload`` covers its
+packing of a runtime patch's archive in
+:src:`tools/shirudo-build/runtime.c`: an unsorted tar that names no
+directory comes out as the canonical tar the target's reader takes, a
+canonical tar as itself, and a path twice or as a file and a directory
+is refused. ``tree_snapshot`` covers the
 snapshot a sealed segment leaves in
 :src:`tools/shirudo-build/tree-snapshot.c`: the adds no delete took
 back, a delete of some nodes kept with its add, a segment that is not
@@ -1502,6 +1537,10 @@ output.
      - A ``.bee`` package as ``bpm install`` unpacks it
    * - ``bpm-tar``
      - The Beefile inside a package archive
+   * - ``runtime-tar``
+     - The canonical tar of a PHP runtime patch, as the target
+       walks it before it extracts a member: its order, the directory
+       of each member, and that a tar it takes packs to itself
    * - ``cms``
      - Certificates and detached CMS signatures
    * - ``config``

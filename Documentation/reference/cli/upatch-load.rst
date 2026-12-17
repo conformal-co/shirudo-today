@@ -63,9 +63,12 @@ Description
    directive unloads it.
 #. It parses the artifact: a LOAD artifact, a safe and signed name, a
    payload digest that matches the payload, valid attach metadata
-   (``parser_rejected``). For a uprobe or a usdt program it checks each
-   target binary against its recorded build ID (``target_verify``
-   phase).
+   (``parser_rejected``). For a uprobe or a usdt program that names a
+   file of the host it checks each target binary against its recorded
+   build ID (``target_verify`` phase); one bound to a file's content
+   finds its files when it attaches, and a load with none succeeds and
+   waits (:doc:`/upatches/write/attach-kinds`). A file the link fails on
+   is logged and left for ``upatch reconcile``; the load succeeds.
 #. It loads the loader with ``BPF_PROG_LOAD`` against the ``.bpf``
    keyring. The kernel checks the signature before the verifier runs
    (``signed_loader_load`` phase).
@@ -96,6 +99,19 @@ to ``/run/shirudo-java/<name>.jar`` (``java_install`` phase). It
 archives and extends as above, with the ``java_load`` event, then
 rewrites ``/run/environment.d/shirudo.conf``. A failure to write that
 file is a warning: the upatch is loaded and measured.
+
+A runtime patch for Python, Node.js or PHP (see
+:doc:`/upatches/write/runtime-patches`) takes the same steps with its
+own phases, ``<type>_verify`` and ``<type>_install``: the install
+refuses a name that is another runtime's loader name, and a PHP
+payload that is no canonical tar, has more members than one holds or,
+for a loader, lacks its entry file (``parser_rejected``, with a message
+that says which), then writes the file, or extracts the tar into a tree
+it renames into place, under ``/run/shirudo-runtime/<type>/``. An
+install that fails leaves what was installed under the name before as
+it was. It archives and extends with the
+``<type>_load`` event, then rewrites ``/run/environment.d/shirudo.conf``
+and ``/run/shirudo-runtime/env``.
 
 When the copy to the archive or the register extend fails, ``load``
 removes the pins or the jar and the archive again, so that no upatch runs
