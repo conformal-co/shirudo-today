@@ -1746,7 +1746,7 @@ its digest names. A tree comes into place whole, in one rename.
    the jar
 :Counters: ``SealWrite``, ``SealUnlink``, ``SealRename``, ``SealSetattr``,
    ``SealXattr`` for the jar; none for a refused load
-:Tests: ``t3014``, ``t3015``, ``t3114``
+:Tests: ``t3014``, ``t3016``, ``t3114``
 :Proofs: ``upatch-header``, ``upatch-signed-sections``, ``chain-events``,
    ``Shirudo.Events``
 :Residual: R2, R24

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Authors of shirudo
 #
-# t3015 -- runtime patch upatches: shirudo build signs a Python or
+# t3016 -- runtime patch upatches: shirudo build signs a Python or
 # Node.js file, and a PHP archive packed into the canonical tar,
 # into a load of its type and its unload directive, offline (no kernel,
 # no root), refuses a loader name of another runtime and a loader archive
@@ -23,7 +23,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 openssl req -x509 -newkey ML-DSA-87 -nodes -keyout "$WORK/k.pem" \
-	-outform DER -out "$WORK/c.der" -days 1 -subj "/CN=t3015" \
+	-outform DER -out "$WORK/c.der" -days 1 -subj "/CN=t3016" \
 	>/dev/null 2>&1 || test_skip_all "openssl ML-DSA keygen failed (needs OpenSSL >= 3.5)"
 chmod 600 "$WORK/k.pem"
 
@@ -217,7 +217,7 @@ cp "$WORK/c.der" "$WORK/keys/cert.der"
 cat >"$WORK/pkg/Beefile" <<-TOML
 	[package]
 	name = "runtime-patches"
-	description = "t3015"
+	description = "t3016"
 	license = "BSD-2-Clause"
 
 	[[upatches]]

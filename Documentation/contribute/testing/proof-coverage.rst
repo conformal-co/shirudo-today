@@ -2252,7 +2252,7 @@ a proof covers.
        packing of the operator's archive into it. The ``runtime_tar`` unit
        cases and the ``runtime-tar`` fuzz target, which packs the members
        of every tar the reader takes again and wants the input back,
-       check the reader, the ``runtime_payload`` unit cases and t3015
+       check the reader, the ``runtime_payload`` unit cases and t3016
        the builder; no harness is written for them yet. Both read a
        size field with ``bpm_tar_octal()``, which ``bpm-tar-octal``
        proves

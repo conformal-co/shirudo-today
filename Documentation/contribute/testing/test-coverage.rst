@@ -301,22 +301,22 @@ signed config image.
        that is no jar, a jar without a ``Premain-Class``, ``--java``
        alone, rodata on a Java upatch and a header relabelled BPF are
        refused
-   * - ``t3015-runtime-build``
-     - A Python and a Node.js file sign into a load of their type, a
-       PHP tar and a PHP zip into the canonical tar of one, packed alike
-       each time and again from its own payload, with an unload directive, by ``build`` and by ``bpm
-       build``; a loader name of another runtime, a type the extension
-       contradicts, an archive without ``--type``, a loader archive
-       without its entry file, a member outside the tree or a link, a
-       path that is a file and a directory, a
-       Beefile source of another type and a header relabelled another
-       runtime are refused
    * - ``t3015-usdt-metadata``
      - ``usdt`` and ``usdt.s`` record each site's file offset, semaphore
        offset and argument spec, one spec id for identical specs across
        the programs of a upatch; a missing probe, a binary without a build
        ID, a relative path, a probe without provider or name, other
        ``usdt`` forms and a program without ``usdt.bpf.h`` are refused
+   * - ``t3016-runtime-build``
+     - A Python and a Node.js file sign into a load of their type, a PHP
+       tar and a PHP zip into the canonical tar of one, packed alike
+       each time and again from its own payload, with an unload
+       directive, by ``build`` and by ``bpm build``; a loader name of
+       another runtime, a type the extension contradicts, an archive
+       without ``--type``, a loader archive without its entry file, a
+       member outside the tree or a link, a path that is a file and a
+       directory, a Beefile source of another type and a header
+       relabelled another runtime are refused
    * - ``t3022-plain-bpf-build``
      - ``build --bpf`` writes the header of an unsigned BPF object and
        the object's bytes as they were, and refuses ``--keys-dir``,
