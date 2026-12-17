@@ -51,9 +51,11 @@ jobs:
       - name: Build dependencies
         run: |
           sh .github/scripts/debian-deps.sh
-          # make target-deps downloads and builds OpenSSL, libcurl and tpm2-tss.
+          # make target-deps downloads and builds OpenSSL, libcurl and tpm2-tss,
+          # and checks the tpm2-tss release signature with gpg and gpgv.
           apt-get install -y --no-install-recommends \
-            curl xz-utils perl autoconf autoconf-archive automake libtool libltdl-dev
+            curl xz-utils perl autoconf autoconf-archive automake libtool libltdl-dev \
+            gnupg gpgv
 
       - name: make STOCK_KERNEL=1
         run: |
