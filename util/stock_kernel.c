@@ -317,14 +317,17 @@ void preflight_run(struct preflight_result *r, int settings_err)
 
 	memset(r, 0, sizeof(*r));
 	c[0] = (struct preflight_check){ .id = PRE_ROOT, .name = "root",
+					 .text = "root",
 					 .ok = !geteuid() };
 	if (!c[0].ok)
 		strscpy_literal(c[0].detail, "must run as root");
 	c[1] = (struct preflight_check){ .id = PRE_SIGNED_LOADER_ABI,
-					 .name = "signed_loader_kernel_abi" };
+					 .name = "signed_loader_kernel_abi",
+					 .text = "signed_loader_kernel_abi" };
 	c[1].ok = !kernel_abi_check(c[1].detail, sizeof(c[1].detail));
 	c[2] = (struct preflight_check){ .id = PRE_CERT_ON_DISK,
 					 .name = "trusted_certs",
+					 .text = "trusted_certs",
 					 .ok = trusted_certs_present() };
 	if (!c[2].ok)
 		strscpy_literal(c[2].detail, "no usable certificate (*.der) in "
