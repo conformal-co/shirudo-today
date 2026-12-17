@@ -142,7 +142,9 @@ dirs=$(cd "$stage" && find . -mindepth 1 -type d -path '*/shirudo*' | sed 's#^\.
 	printf '\n%%files\n'
 	printf '%%defattr(-,root,root,-)\n'
 	[ -z "$dirs" ] || printf '%s\n' "$dirs"
-	printf '%s\n' "$files"
+	# License texts are marked %license (installed even with
+	# --excludedocs, listed by rpm -qL).
+	printf '%s\n' "$files" | sed 's#^/usr/share/licenses/#%license &#'
 	# Target-only: enable the reboot-persistence service and target timers
 	# on first install, then disable them on the last removal. They
 	# activate on the next boot but are never auto-started by rpm, since

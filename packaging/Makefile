@@ -30,6 +30,12 @@ dracutmodulesdir ?= /usr/lib/dracut/modules.d
 
 .PHONY: help clean config bintar-pkg bindeb-pkg binrpm-pkg
 
+# The stock binary is statically linked: its package carries shirudo's
+# license plus the notices of every library linked into it, written by
+# stock-notices.sh from the target dependencies and the build system's
+# static archives.
+STOCK_NOTICES = $(ROOT)/packaging/stock-notices.sh $(or $(TARGET_DEPS_DIR),$(ROOT)/build/target-deps)
+
 INSTALLER_TARBALL    ?= shirudo.tar.gz
 INSTALLER_STAGE      ?= build/shirudo-installer
 INSTALLER_ROOT       := $(INSTALLER_STAGE)/root
@@ -182,6 +188,8 @@ bindeb-pkg:
 	    '$(DEB_VERSION)' '$(DEB_ARCH)' '$(PKG_MAINTAINER)' $(DEB_OPERATOR_PKG_PATH))
 	$(if $(filter stock,$(PKG_ROLES)),@printf '  STAGE   $(DEB_STAGE_PATH)/stock\n')
 	$(if $(filter stock,$(PKG_ROLES)),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) DESTDIR=$(DEB_STAGE_PATH)/stock install-stock)
+	$(if $(filter stock,$(PKG_ROLES)),$(Q)install -d $(DEB_STAGE_PATH)/stock/usr/share/doc/shirudo && \
+	    $(STOCK_NOTICES) > $(DEB_STAGE_PATH)/stock/usr/share/doc/shirudo/copyright)
 	$(if $(filter stock,$(PKG_ROLES)),$(Q)$(ROOT)/packaging/deb/builddeb.sh stock $(DEB_STAGE_PATH)/stock \
 	    '$(DEB_VERSION)' '$(DEB_ARCH)' '$(PKG_MAINTAINER)' $(DEB_STOCK_PKG_PATH))
 	@printf 'shirudo: wrote %s\n' "$(strip $(if $(filter target,$(PKG_ROLES)),$(DEB_TARGET_PKG_PATH)) $(if $(filter operator,$(PKG_ROLES)),$(DEB_OPERATOR_PKG_PATH)) $(if $(filter stock,$(PKG_ROLES)),$(DEB_STOCK_PKG_PATH)))"
@@ -212,6 +220,8 @@ binrpm-pkg:
 	    '$(RPM_VERSION)' '$(RPM_RELEASE)' '$(RPM_ARCH)' '$(PKG_MAINTAINER)' $(RPM_OPERATOR_PKG_PATH))
 	$(if $(filter stock,$(PKG_ROLES)),@printf '  STAGE   $(RPM_STAGE_PATH)/stock\n')
 	$(if $(filter stock,$(PKG_ROLES)),+$(Q)$(MAKE) -C $(ROOT) $(PKG_PATHS) DESTDIR=$(RPM_STAGE_PATH)/stock install-stock)
+	$(if $(filter stock,$(PKG_ROLES)),$(Q)install -d $(RPM_STAGE_PATH)/stock/usr/share/licenses/shirudo && \
+	    $(STOCK_NOTICES) > $(RPM_STAGE_PATH)/stock/usr/share/licenses/shirudo/LICENSE)
 	$(if $(filter stock,$(PKG_ROLES)),$(Q)$(ROOT)/packaging/rpm/buildrpm.sh stock $(RPM_STAGE_PATH)/stock \
 	    '$(RPM_VERSION)' '$(RPM_RELEASE)' '$(RPM_ARCH)' '$(PKG_MAINTAINER)' $(RPM_STOCK_PKG_PATH))
 	@printf 'shirudo: wrote %s\n' "$(strip $(if $(filter target,$(PKG_ROLES)),$(RPM_TARGET_PKG_PATH)) $(if $(filter operator,$(PKG_ROLES)),$(RPM_OPERATOR_PKG_PATH)) $(if $(filter stock,$(PKG_ROLES)),$(RPM_STOCK_PKG_PATH)))"
