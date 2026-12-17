@@ -10,10 +10,13 @@
 # collector and node B. A fresh edge node boots in node A's place and t9109,
 # t9110 and t9112 run here against it and node B. A second fresh edge node
 # and node B then take their place, on a registry that holds no tree, and
-# t9111 runs against them. On x86-64, which the java-base64 shield
+# t9111 runs against them, then t9121 against that edge node and a tree
+# service the test starts here. On x86-64, which the java-base64 shield
 # selects, a third fresh edge node takes theirs, the registry empty again,
-# and t9113 runs against it. A last fresh edge node and an empty registry
-# are for t9114.
+# and t9113 runs against it. A fourth fresh edge node and an empty
+# registry are for t9114, a fifth for t9122 and the tree service it
+# starts, and on x86-64, which tls-pqc-kex is written for, a sixth for
+# t9115.
 
 set -eu
 
@@ -272,7 +275,7 @@ if [ $# -eq 1 ]; then
 	operator "$OPERATOR_SH" publish
 	operator cat "$OPERATOR_OUT/nonce" >"$W/nonce"
 	mkdir -p "$W/shield"
-	for jar in java-base64.jar badDecoder.jar; do
+	for jar in java-base64.jar java-pqc-tls.jar badDecoder.jar pqcTlsProbe.jar pqcTlsServer.jar; do
 		operator cat "$OPERATOR_OUT/shield/$jar" >"$W/shield/$jar"
 	done
 	say "the keepalive backend of tools/backend loads the example tree"
@@ -361,14 +364,15 @@ python3 -c 'import json, sys
 evidence = json.load(open(sys.argv[1]))
 assert not [r for r in evidence["eventlog"] if r["type"] == "upatch_load"]' \
 	"$W/node-b-evidence.json" ||
-	die "node B loaded an upatch while it was prepared"
+	die "node B loaded a upatch while it was prepared"
 # The names come from the builder, never from the node.
 ak_b=$(node_builder_name b ak)
 ek_b=$(node_builder_name b ek)
 "$S" attest verify --evidence="$W/node-b-evidence.json" \
 	--nonce="$(cat "$W/nonce")" --ak-name="$ak_b" --ek-name="$ek_b" \
+	--require-p384-ek \
 	--allow-runtime-events --require-initrd >"$W/node-b-verify.out" 2>&1 &&
-	grep -qx 'verdict: ok' "$W/node-b-verify.out" || {
+	grep -qx 'Verdict: *OK' "$W/node-b-verify.out" || {
 	cat "$W/node-b-verify.out" >&2
 	die "the evidence of node B does not verify against its builder's names"
 }
@@ -405,6 +409,7 @@ node_down b ""
 node_clean b
 second_pair
 host_test t9111-pipeline-segments
+host_test t9121-tree-service-retry
 node_down edge ""
 node_clean edge
 node_down b ""
@@ -421,5 +426,17 @@ lone_node -4 fourth
 host_test t9114-app-sandbox
 node_down edge ""
 node_clean edge
+
+lone_node -5 fifth
+host_test t9122-tree-snapshots
+node_down edge ""
+node_clean edge
+
+if [ "$(uname -m)" = x86_64 ]; then
+	lone_node -6 sixth
+	host_test t9115-tls-pqc-kex
+	node_down edge ""
+	node_clean edge
+fi
 
 say "ok"

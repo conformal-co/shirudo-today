@@ -12,7 +12,7 @@
 # functional-ci-N runs shard N of the functional tests.
 # With VM=0, setup installs only host test dependencies using the kernel
 # CI artifact's BTF, and run leaves out target VMs. CI supplies this artifact
-# built from testing/kernel.
+# built from kernel/.
 #
 #   .github/scripts/tests.sh setup|run [unit|functional|functional-ci-[1-4]|end2end]
 #
@@ -72,9 +72,8 @@ setup() {
 		set -- "$@" lcov
 	fi
 	if [ "${VM:-1}" != 0 ]; then
-		set -- "$@" autoconf autoconf-archive automake cloud-image-utils \
-			dracut-core file isc-dhcp-client libguestfs-tools libltdl-dev \
-			libtool libzstd-dev qemu-system-x86 qemu-utils swtpm \
+		set -- "$@" cloud-image-utils dracut-core file isc-dhcp-client \
+			libguestfs-tools libltdl-dev libzstd-dev qemu-system-x86 qemu-utils swtpm \
 			swtpm-tools tpm2-tools libtss2-tcti-swtpm0t64
 	fi
 	mkdir -p build

@@ -181,10 +181,12 @@ Config contents
 A config image holds:
 
 - ``etc/shirudo/shirudo.conf``, which must exist and may set only
-  ``eventlog.max_bytes`` and ``map_export.*`` keys;
+  ``eventlog.max_bytes``, ``map_export.*``, ``enroll.*`` and
+  ``tenant.*`` keys;
 - ``etc/shirudo/bpm/registries.d/`` and ``etc/shirudo/bpm/keys/``, the
   repositories and their certificates;
-- ``etc/shirudo/bpm/upatch-tree.conf``, the tree subscription;
+- ``etc/shirudo/bpm/upatch-tree.conf``, the tree subscription, with
+  the certificate authority of a tree service it names;
 - ``etc/shirudo/node.labels``, the labels tree selectors match;
 - ``keys/trusted/``, further BPF certificates, each with a ``.vouch``
   signature by a certificate already in the set;
@@ -206,7 +208,9 @@ Activation
 ``shirudo image update <prefix>`` copies the four files, from a local
 prefix or an ``https://`` one, into a staging directory under
 ``/var/lib/shirudo/images``, maps and checks the image there, and only
-then publishes it in the cache as ``<root hash>.img`` and its siblings.
+then renames the complete directory to ``<root hash>``. Its file prefix
+is ``<root hash>/image``. Selections recorded by older versions can still
+refer to the flat cache prefix ``<root hash>``.
 It then activates it:
 
 #. Map and check the candidate as above, require the device record,
@@ -274,8 +278,9 @@ It rechecks the exact root, signature, image contents and certificate
 vouches before enrollment. The normal boot event measures its activation.
 
 A live update that activates a different root removes the stage.
-Updating to the already active root preserves it. A stale stage is ignored
-with a warning. A valid stage stays on disk until full init succeeds,
+Updating to the already active root preserves it. Boot warns and ignores
+a stale stage. Image status omits it. A valid stage stays on disk until
+full init succeeds,
 including upatch restore and register binding. An interrupted init uses
 the normal pending-activation recovery rules. Staging again replaces the
 record; ``image stage --cancel`` removes it. Neither operation reboots.
@@ -283,7 +288,9 @@ record; ``image stage --cancel`` removes it. Neither operation reboots.
 The journal lives in ``/var/lib/shirudo/config-update``: ``state`` holds
 the current selection and whether it is pending, ``events`` the config
 log, and ``lock`` the lock every target command holds while it runs,
-waiting up to 30 seconds for another command to finish. The files must
+waiting up to 30 seconds for another command to finish. ``attest`` takes
+it only once it has read its input, so that one stage of a pipeline does
+not hold it while it waits for a stage that waits for it. The files must
 belong to the user running shirudo, have mode ``0600`` and one link.
 :doc:`measurement-register` gives the event digest and what attestation
 checks.

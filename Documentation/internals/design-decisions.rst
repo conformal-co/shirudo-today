@@ -69,6 +69,15 @@ shirudo.
 The cost is latency: a fix reaches a target at its next update run, not
 when the operator publishes it.
 
+Which tree a target follows is part of its signed config, or the answer
+of a tree service the signed config names. The service is asked, never
+connects in, and chooses among trees the operator signed: what a target
+loads still comes from the registry and is verified as before, and a
+target leaves the tree it follows for another one only when the other
+tree's signed publication accepts it. The record of which target
+follows which tree lives with whoever runs the service. shirudo itself
+still holds no inventory.
+
 Stateless operator
 ------------------
 
@@ -110,10 +119,10 @@ the target needs no code of its own for it.
 
 The costs: OpenSSL 3.5 or later on both sides, ``CONFIG_CRYPTO_MLDSA``
 in the target kernel, and signatures of several kilobytes. TPM evidence
-stays classical, because TPMs sign with ECDSA and RSA. The target checks
-the algorithm of the certificates its pre-flight reads; it does not check
-repository certificates or certificates a signed config adds, which
-:doc:`/security/threat-model` lists.
+stays classical, because TPMs sign with ECDSA and RSA. The kernel does
+not know the rule: it verifies with whatever key its keyrings hold, so
+the target keeps it by enrolling ML-DSA-87 certificates alone and by
+verifying its own signatures only under one.
 
 A per-boot NV register
 ----------------------
@@ -263,6 +272,34 @@ cost matters is to keep the key under a persistent handle,
 a persistent index concerns the measurement register and does not
 forbid it, but it adds TPM state that outlives a boot: a handle to
 allocate, to find taken, and to clear on decommission.
+
+No file state in the evidence
+-----------------------------
+
+A uprobe works in the inode its load found at the signed path, and a
+policy label is an xattr of an inode. Whether that path still names
+that inode changes with a rename, and no register event records it (R21
+and R23 of :doc:`/security/threat-model`). ``status`` reports it as
+``BinariesCovered``, and the keepalive carries that condition and the
+verdict in the body the TPM quotes.
+
+The evidence of ``shirudo attest`` does not carry it. ``attest verify``
+checks what the operator can compute or pin: the register from the
+certificate, the artifacts and the eventlog, and the PCR values the
+operator expects. The device and inode of a file, or the build ID read
+from it when the evidence is collected, are values the target reads in
+its own mount namespace and writes about itself. The operator has
+nothing to compute them from, so a line of the verifier that passed on
+them would claim a check that did not happen. The keepalive is no
+different in that: its quote says which node sent the body and when by
+the TPM's clock, and nothing about whether the body is true. The
+backend lists the conditions under the check it calls ``reported``.
+
+The cost is that an operator who reads evidence alone does not learn of
+a replaced file. The next boot probes and labels the file it finds at
+the path, and the evidence changes only when that boot leaves a upatch
+out of the measured set, for a uprobe target that is gone or another
+build.
 
 Related
 -------

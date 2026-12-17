@@ -46,9 +46,6 @@ forbidden`` and fails with ``EPERM`` and exit status 1.
    * - ``SHIRUDO_INITRD_RELEASE``
      - File whose existence means "running in the initrd", in place of
        ``/etc/initrd-release``.
-   * - ``SHIRUDO_SYSROOT``
-     - Root file system mount point in the initrd, in place of
-       ``/sysroot``.
 
 ``SHIRUDO_KEYS_DIR`` also serves operator hosts. The others serve
 development and tests.
@@ -91,12 +88,6 @@ shirudo and shirudo-build
        the build, and ``PATH`` is not searched. It must be release 18 or
        later, as must the fixed one, or the build fails; an empty value
        counts as unset.
-   * - ``SHIRUDO_INIT_ARGS``
-     - ``shirudo.service``, from ``/etc/shirudo/init.env``
-     - Arguments appended to ``init``. ``init`` accepts only
-       ``--check-only`` and ``--json``. The runtime drop-in clears
-       ``ExecStart=`` and ``EnvironmentFile=``, so the variable has no
-       effect with it.
    * - ``JOURNAL_STREAM``
      - ``shirudo`` and ``shirudo-build``, for their messages
      - Set by systemd to the device and inode of the journal stream a
@@ -129,7 +120,8 @@ Registry access
 ---------------
 
 Read by the target's ``bpm`` commands and by ``shirudo-build bpm push``,
-``shirudo-build bpm tree append`` and ``shirudo-build bpm tree show``.
+``shirudo-build bpm tree create``, ``shirudo-build bpm tree append`` and
+``shirudo-build bpm tree show``.
 Honored on a target.
 
 .. list-table::
@@ -181,8 +173,8 @@ per-signal variable takes precedence over the generic one. See
      - Effect
    * - ``OTEL_EXPORTER_OTLP_ENDPOINT``
      - Base URL, ``/v1/logs`` or ``/v1/metrics`` appended. Used when
-       neither ``map_export.otel_endpoint``, ``--otel-endpoint`` nor the
-       per-signal variable is set. Default ``http://localhost:4318``,
+       neither ``map_export.otel_endpoint`` nor the per-signal variable is
+       set. Default ``http://localhost:4318``,
        except that ``status --otel`` sends nothing without a configured
        endpoint.
    * - ``OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT``
@@ -194,8 +186,8 @@ per-signal variable takes precedence over the generic one. See
    * - ``OTEL_EXPORTER_OTLP_[<SIGNAL>_]HEADERS``
      - Comma-separated ``name=value`` pairs, values percent-decoded.
        ``Content-Type``, ``Content-Encoding``, ``Content-Length``,
-       ``Host`` and ``User-Agent`` are refused. An ``X-Tenant-ID`` pair
-       yields to ``map_export.tenant_id`` and ``--tenant-id``.
+       ``Host`` and ``User-Agent`` are refused, and ``Authorization``
+       when ``tenant.token_file`` names a file.
    * - ``OTEL_EXPORTER_OTLP_[<SIGNAL>_]CERTIFICATE``
      - CA file for the collector's certificate.
    * - ``OTEL_EXPORTER_OTLP_[<SIGNAL>_]CLIENT_CERTIFICATE``,
@@ -299,10 +291,9 @@ Environment files
 -----------------
 
 The units read these files with ``EnvironmentFile=-<file>``. A missing
-file is not an error. They are host files on the root file system,
-outside the sealed state under ``/var/lib/shirudo`` and outside the
-signed config. Root can change them, and the next run of the unit uses
-what they hold. See :doc:`/operate/plan/hardening`.
+file is not an error. The export units read their file from the signed
+config image. The bpm units read a host file that root can change
+between runs. See :doc:`/operate/plan/hardening`.
 
 .. list-table::
    :header-rows: 1
@@ -311,10 +302,7 @@ what they hold. See :doc:`/operate/plan/hardening`.
    * - File
      - Units
      - Typical variables
-   * - ``/etc/shirudo/init.env``
-     - ``shirudo.service``, unless the runtime drop-in clears it
-     - ``SHIRUDO_INIT_ARGS``
-   * - ``/etc/shirudo/map-export.env``
+   * - ``/run/shirudo/config/etc/shirudo/map-export.env``
      - ``shirudo-keepalive.service``, ``shirudo-map-export.service``
      - ``OTEL_EXPORTER_OTLP_*``, ``AWS_*``
    * - ``/etc/shirudo/bpm/environment``

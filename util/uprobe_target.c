@@ -478,9 +478,9 @@ static int judge(const struct prog_spec *spec, struct scan_state *s, int fd,
  * file that is not that or cannot be read, or -ENOMEM. Each file judged
  * joins scan->judged.
  */
-static int open_in_root(const struct prog_spec *spec, int root_fd,
-			struct scan_state *s, struct owner_share *sh,
-			struct uprobe_scan *scan, struct uprobe_file_id *id)
+static int uprobe_open_in_root(const struct prog_spec *spec, int root_fd,
+			       struct scan_state *s, struct owner_share *sh,
+			       struct uprobe_scan *scan, struct uprobe_file_id *id)
 {
 	struct uprobe_judged *j;
 	struct stat st;
@@ -557,7 +557,7 @@ static int scan_roots(const struct prog_spec *spec, DIR *proc,
 			close(root_fd);
 			continue;
 		}
-		fd = open_in_root(spec, root_fd, s, sh, scan, &id);
+		fd = uprobe_open_in_root(spec, root_fd, s, sh, scan, &id);
 		close(root_fd);
 		if (fd >= 0) {
 			scan->files++;

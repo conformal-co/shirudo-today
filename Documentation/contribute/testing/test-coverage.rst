@@ -45,8 +45,9 @@ signed config image.
      - ``check-style.sh``: checkpatch at 100 columns, the block-comment
        opener, the subject length, the integer, parser, copy, format,
        compare, token and search rules and the string functions nothing
-       calls, and a fetch of ``checkpatch.pl`` that asks a host which
-       does not answer only once
+       calls, the same findings with a diff prefix, color or an external
+       diff set in the git config, and a fetch of ``checkpatch.pl`` that
+       asks a host which does not answer only once
    * - ``t0004-ci-commit-range``
      - ``ci-commit-range.sh``: the ranges for a pull request, a push and
        a force push
@@ -54,7 +55,8 @@ signed config image.
      - ``gen-sbom.sh``: the SPDX documents of a target and an operator
        package, and the archives it refuses to leave out
    * - ``t0006-check-coccinelle``
-     - ``check-coccinelle.sh``: a match that fails the check with its
+     - ``testing/coccinelle/check-coccinelle.sh``: a match that fails the
+       check with its
        file, line and rule, the vendored sources left out, a rule named
        alone, the rewrite of ``-D patch``, a case for each rule taken
        from CERT C and a second, a conditional's branch, for
@@ -69,9 +71,11 @@ signed config image.
        hand in a macro and an ``ARRAY_SIZE()`` of a file's own for
        ``array_size``, which rewrites the one and leaves the other, a
        local's address, or that of its member or element, left in the
-       caller's object at any depth or in ``*out``, and a block's local
-       left in a pointer read after the block, beside the forms
-       ``local_escape`` leaves alone, a literal compared under a length
+       caller's object at any depth or in ``*out``, in a static local or
+       a variable of the file, by a store or by a function that keeps its
+       argument, and a block's local left in a pointer read after the
+       block, beside the forms ``local_escape`` leaves alone and a CBMC
+       harness, a literal compared under a length
        written out beside the lengths ``literal_count`` takes, a literal
        copied into an array with ``strscpy()`` beside the copies
        ``literal_strscpy`` leaves alone, two
@@ -117,6 +121,12 @@ signed config image.
        judged with the pushes, the runs of a pull request, by hand,
        cancelled or skipped passed over, and the issue of another
        workflow left alone
+   * - ``t0012-dependency-pins``
+     - The versions and hashes of OpenSSL and curl, and the version,
+       hash and signing-key fingerprint of tpm2-tss, in
+       ``lvh-target-deps.sh``, ``msan-deps.sh``,
+       ``sanitizer-openssl-deps.sh``, ``vm-toolchain.sh`` and the
+       Coverity workflow match ``Makefile.target-deps``
 
 ``build`` (1)
 ~~~~~~~~~~~~~
@@ -168,13 +178,18 @@ signed config image.
    * - ``t1011-completion``
      - The bash completion: commands and subcommands from ``--list-cmds``,
        options from ``--list-opts``, a value by its placeholder, the
-       inputs of ``build`` by their extensions, and a command without
-       subcommands that answers ``--list-cmds`` with
-       nothing and logs nothing
+       files ``build`` takes, by their extensions, no file for a value or
+       an argument that is not one, the command and subcommand ``help``
+       takes, and a command without subcommands that answers
+       ``--list-cmds`` with nothing and logs nothing
    * - ``t1012-messages-once``
      - A message goes to standard error and to syslog, and to syslog
        alone where standard error is the journal stream
        ``JOURNAL_STREAM`` names
+   * - ``t1013-target-deps-pins``
+     - ``make target-deps`` refuses a tarball that does not match the
+       recorded SHA-256, an unpinned tpm2-tss key, or a signature that
+       does not verify
    * - ``t1015-upatch-clang``
      - The upatch build runs the clang ``$CLANG`` names by its absolute
        path, and refuses a name without a leading ``/`` without searching
@@ -201,7 +216,9 @@ signed config image.
    * - Test
      - Covers
    * - ``t2001-genkey``
-     - ML-DSA-87 only, certificate key identifiers, ``--force``
+     - ML-DSA-87 only, certificate key identifiers, ``--force``,
+       recovery during first installation and replacement of a keypair,
+       and what ``keys`` reports of the pair in text and JSON
    * - ``t2002-mldsa-sign``
      - The CMS form the kernel verifies, refusal of RSA and ML-DSA-65
        keys, a one-bit change in the signed bytes, the signed bytes
@@ -209,16 +226,19 @@ signed config image.
    * - ``t2003-keys-set``
      - The trusted set and its digest, revoked certificates left out,
        ``attest predict`` agreement, signatures accepted from either
-       active signer and refused after that signer is revoked
+       active signer and refused after that signer is revoked, a set
+       refused for a primary or a vouched certificate whose key is not
+       ML-DSA-87, and a revoked certificate of any key
    * - ``t2004-keys-vouch``
-     - ``keys vouch``, and ``keys add`` admitting only vouched
-       certificates
+     - ``keys vouch``, ``keys add`` admitting only vouched
+       certificates, and the helper's ``keys check`` taking ML-DSA-87
+       certificates alone
    * - ``t2005-keys-signer``
      - Signer identification for a revocation purge, prediction of a
        revoke event
    * - ``t2101-keys``
-     - Two enrolled certificates, both keyrings as ``keys`` lists them,
-       a upatch signed by the second loads
+     - Two enrolled certificates, both keyrings as ``keys`` lists them
+       in text and JSON, a upatch signed by the second loads
    * - ``t2102-keys-add``
      - Live ``keys add`` is refused under a signed config
    * - ``t2103-keys-revoke``
@@ -243,7 +263,8 @@ signed config image.
    * - ``t3003-upatch-map-types``
      - Map type labels, arena maps only through a serializer
    * - ``t3004-upatch-serializer-metadata``
-     - Serializer metadata and the builder's refusals
+     - Serializer metadata and the builder's refusals, including global
+       arena variables
    * - ``t3005-upatch-serializer-pages``
      - Paged serializer JSON and ``upatch map`` output
    * - ``t3006-cgroup-skb-metadata``
@@ -252,7 +273,10 @@ signed config image.
      - ``uprobe`` and ``uretprobe`` functions, function offsets and raw
        file offsets, ``uprobe.multi`` and ``uretprobe.multi`` globs,
        sleepable ``.s`` forms included, to file offsets and the target's
-       build ID, and the uprobe forms the builder refuses
+       build ID, and the uprobe forms the builder refuses; ``build`` and
+       ``bpm build`` read the binary from ``--uprobe-file`` or inside
+       ``--sysroot``, an absolute link resolved there, and refuse a
+       ``--uprobe-file`` no section reads
    * - ``t3008-override-metadata``
      - kprobe override and ``fmod_ret`` attach metadata
    * - ``t3009-netfilter-metadata``
@@ -287,6 +311,17 @@ signed config image.
        path that is a file and a directory, a
        Beefile source of another type and a header relabelled another
        runtime are refused
+   * - ``t3015-usdt-metadata``
+     - ``usdt`` and ``usdt.s`` record each site's file offset, semaphore
+       offset and argument spec, one spec id for identical specs across
+       the programs of a upatch; a missing probe, a binary without a build
+       ID, a relative path, a probe without provider or name, other
+       ``usdt`` forms and a program without ``usdt.bpf.h`` are refused
+   * - ``t3022-plain-bpf-build``
+     - ``build --bpf`` writes the header of an unsigned BPF object and
+       the object's bytes as they were, and refuses ``--keys-dir``,
+       ``--key`` and ``--cert``; ``upatch info`` says that the file is
+       an unsigned BPF object
    * - ``t3101-target-fixtures``
      - Prebuilt fixtures load and unload, foreign and own-keyring
        fixtures are refused, a map fixture exports
@@ -299,13 +334,14 @@ signed config image.
    * - ``t3105-load-unload``
      - Load, the payload xattr on the pin, unload
    * - ``t3106-upatch-get``
-     - ``upatch get`` source lines and JSON
+     - ``upatch get``: its fields, the programs table, ``--source`` and
+       the JSON
    * - ``t3107-uprobe-multi``
      - A live ``uprobe.multi`` load, refusal after a build ID change, a
        live ``uretprobe.multi`` load that runs and unloads, a live
        sleepable ``uprobe.multi.s`` load that reads user memory, and live
        ``uprobe`` and ``uretprobe`` loads that run once, report their
-       checked ``/proc/self/fd/<n>`` target paths and unload
+       location by the signed target path and unload
    * - ``t3108-status-many``
      - In ``functional/upatch-many/``, a VM of its own: ``status --json``
        with eighty loaded upatches lists all of them
@@ -404,6 +440,38 @@ signed config image.
        call. The ``fmod_ret.s`` program fails the one call it is written
        for, the caller gets its error, the other two programs see that
        call, another call runs, and the unload detaches all three
+   * - ``t3121-java-watch``
+     - The ``java-watch`` upatch of ``upatches/java-watch``, built from
+       its shipped source, lists real JVMs through its serializer and
+       decoder: one started before the load, which the load's scan
+       lists with its agents unknown, one started without options with
+       no agent, one started with the agent a Java upatch installed
+       with that agent, and one started with a copy of that
+       jar outside the sealed directory with none. A read without
+       ``--peek`` takes nothing away, and a JVM that exits leaves the
+       list through ``tp_btf/sched_process_exit``
+   * - ``t3122-binaries-covered``
+     - ``status`` lists under ``BinariesCovered`` a file that lost its
+       policy label, a copy renamed over a probed file and another
+       build in its place, each once with what happened to it, gives
+       the verdict ``degraded`` and sets the condition's pair in the
+       keepalive body; a load of the upatch again clears it, and a path
+       that names no file is not listed. The location names a replaced
+       file by its signed path. The file rewritten in place, the
+       patterns and the reasons a check cannot run are covered by the
+       ``upatch_files`` and ``conditions`` unit cases
+   * - ``t3123-usdt``
+     - A live ``usdt`` upatch reads a register, a memory and a constant
+       argument at every site of two probes of a host-built target, and
+       the probe's semaphore stays above zero while it is loaded and
+       drops to zero after the unload; a sleepable ``usdt.s`` reads its
+       args too; a target whose build ID changed is refused with
+       ``binary_mismatch`` before any BPF load
+   * - ``t3131-plain-bpf-refused``
+     - ``upatch load`` refuses an unsigned BPF object from ``build
+       --bpf`` in its parse phase as ``parser_rejected`` with
+       ``ENOEXEC``, and pins, archives and measures nothing; its
+       program loaded with ``bpf()`` is refused as ``LoadNotLoader``
 
 ``tpm`` (4)
 ~~~~~~~~~~~
@@ -415,20 +483,24 @@ signed config image.
    * - Test
      - Covers
    * - ``t4001-tpm-wire``
-     - Policy digests, names and attestation structures against values
-       computed independently
+     - Policy digests, names, attestation structures, key derivations
+       and credential blobs against values computed independently; the
+       public areas of the three keys of evidence, and the refusal of
+       every other pairing of name algorithm, cipher and scheme
    * - ``t4002-eventlog-pending``
      - The initrd's pending record and its adoption
    * - ``t4003-register``
      - Register lifecycle before ``init``, binding, ``attest``,
-       ``verify``, ``predict`` and ``challenge``, a TPM reset. Runs in
-       the register VM
+       ``verify``, ``predict`` and ``challenge``, a TPM reset, the note
+       on an endorsement key that is not on P-384 and its refusal with
+       ``--require-p384-ek``, the refusal of a challenge made for
+       another endorsement key. Runs in the register VM
    * - ``t4004-config-attest``
      - Config activation in the evidence and its verification. Tests both PCR
        and NvPCR configurations, the qualifying data of the TPM signatures
        and rejection of an incomplete snapshot. Runs in the register VM
    * - ``t4005-tpm-session``
-     - Salted HMAC and policy sessions, ECC and RSA credential
+     - Salted HMAC and policy sessions, P-384 and RSA credential
        activation, rejected key pins, forged and replayed extension
        replies, forged NV, PCR, clock and policy-digest readbacks, and
        refusal of TPM logging overrides during bootstrap and enforcement.
@@ -437,20 +509,39 @@ signed config image.
        Salted sessions reject it and leave the real measured value unchanged.
        ``attest`` carries this boot's records, none without a log, and
        fails on a log with a line it cannot read rather than carry the
-       records before it
+       records before it. The attestation key is on P-384 and signs
+       with SHA-384, its quote carries the SHA-384 of the PCR it
+       selects, and ``attest verify`` passes the key and signature
+       checks of the evidence ``attest`` collects from the simulator.
+       ``attest`` answers a challenge for its endorsement key with the
+       credential, and refuses the same challenge under another
+       endorsement key's name, whose blob the TPM would take
    * - ``t4006-keepalive-quotes``
      - The quotes of :src:`testing/fixtures/keepalive/quotes.tsv`: each
        row's ``body_sha256`` is SHA-256 of its body file, and fails on
        a body altered by one byte; every row verifies under
        ``shirudo-quote-check`` without a TPM, node A's rows under one
-       key and node B's under another; a quote over an altered body is
-       ``body_mismatch``; with the libtpms simulator built, the capture
-       script rebuilds a file that verifies
+       key and node B's under another, each on P-384 with SHA-384; a
+       quote over an altered body is ``body_mismatch``; with the
+       libtpms simulator built, the capture script rebuilds a file that
+       verifies, with such keys
    * - ``t4007-status-eventlog``
      - ``status --include-eventlog`` lists the eventlog line by line: a
        NUL in the log hides no record behind it and its line reads as
        ``unparseable``, an append that did not finish is no entry, and
        the entries counted are the entries listed
+   * - ``t4008-predict-tree-events``
+     - ``attest predict`` folds the leave of a upatch tree as
+       ``SHA256("shirudo-tree-leave\0" || last_seq || projection_root ||
+       tree_id)``: the tree, the cursor and the root each change the
+       register, a leave is no tree operation of the same numbers, and
+       one without a tree, a cursor or a root is refused
+   * - ``t4010-systemd-enroll``
+     - ``shirudo-enroll.service`` as text: what it runs, from the
+       runtime image, and after what,
+       its retries and the exit status it does not retry, that it does
+       not hold up the boot, and the packages
+       that enable it
    * - ``t4101-initrd``
      - The production configuration: ``init`` from the initrd, its
        messages in the journal once, adoption, PCR 11 after the binding,
@@ -461,8 +552,18 @@ signed config image.
        under ``/run``, as ``ip netns add`` does, gets the kernel's
        ``EINVAL`` and no ``BpffsMount`` count
    * - ``t4102-tpm-chain``
-     - Replay, measured load and unload, evidence from the VM's TPM,
-       challenges with ECC and RSA endorsement keys
+     - Replay, measured load and unload, evidence from the VM's TPM, to
+       a file and with ``--output=-`` to standard output, challenges
+       with P-384 and RSA endorsement keys, the refusal of
+       one made for another endorsement key, a challenge piped from
+       ``attest challenge --output=-`` into ``attest --challenge=-`` and
+       its evidence on into ``attest verify --evidence=-`` in one pipeline,
+       which holds only when each reads its input before it waits for the
+       config operation lock, and standard input
+       that is no challenge, too long a one, or empty evidence. Default and requested
+       status JSON give the saved log's size and entry count before a load,
+       after it and after the unload. Only the requested report lists the
+       projected records, in file order.
    * - ``t4103-nv-writer``
      - The ``tpm_command`` guard: root without authority cannot extend
        the register, through inherited and nonblocking descriptors
@@ -472,6 +573,17 @@ signed config image.
        body, its signer is the attestation key of ``attest`` under the
        endorsement hierarchy, a later quote has a later clock, and a
        body altered by one byte is ``body_mismatch``
+   * - ``t4105-attest-enroll``
+     - ``attest enroll`` with the ``aws`` provider against
+       :src:`testing/helper/enroll-mock.py`: no service, a token file
+       that holds no token, which exits 3, an asset tag that is no
+       instance ID, a service under another
+       authority, a refusal by policy, the request it sends, a challenge
+       past its limit, a rebound key, an answer that activates the
+       credential under ``attest verify`` and fails under another, a
+       result for another key, a session lost twice and once, the marker
+       and ``status``, an enrolled key that asks nothing and reads no
+       asset tag, and ``--force``
 
 ``image`` (5)
 ~~~~~~~~~~~~~
@@ -485,11 +597,14 @@ signed config image.
    * - ``t5001-config-image``
      - Image builder and ``veritysetup`` format, superblock and size
        checks, the ML-DSA-87 root signature, runtime acceptance by the
-       exact root, the generator scripts and multiple config certificates
+       exact root, the generator scripts and their refusal of a
+       certificate that is not ML-DSA-87, and multiple config certificates
    * - ``t5002-image-config``
      - Settings a config may set, symbolic links and special files
    * - ``t5003-image-keys``
-     - Signer set and revocation records in a config
+     - Signer set and revocation records in a config; a runtime
+       certificate or a vouched signer whose key is not ML-DSA-87
+       refused, at validation and for a live update
    * - ``t5004-image-cli``
      - Local key and repository changes refused, ``config`` output,
        repository certificates inside the image, tree trust
@@ -508,12 +623,19 @@ signed config image.
        TPM reset and not after a resume or a restart, cancellation, stale
        parents, malformed records and process death while replacing a
        staged selection
+   * - ``t5010-signer-algorithm``
+     - With a boot config that vouches for an RSA signer, the initrd's
+       ``init`` refuses the trusted set and names the certificate,
+       ``.bpf`` stays empty and the target runs without enforcement.
+       Runs in the signer-algorithm VM
    * - ``t5100-verity-stage``
      - A new signer may be staged without live enrollment, activation or
        measurement; same-boot init leaves it staged and cancellation is
        idempotent
    * - ``t5101-verity-boot-signers``
-     - The ``.dm-verity`` keyring, boot enrollment of a vouched signer
+     - The ``.dm-verity`` keyring, boot enrollment of a vouched signer,
+       refusal of a config that needs a new signer or vouches for an RSA
+       one
    * - ``t5102-verity-config``
      - Config classification, corruption, live activation from A to B,
        refusal of a kernel-trusted config signer not named by the runtime
@@ -537,6 +659,21 @@ signed config image.
        and after it; the boot that revokes completes ``init`` and leaves
        the file, its upatch is not restored, and ``status`` and the
        keepalive show the smaller loaded set without a condition for it
+   * - ``t5108-restore-root-targets``
+     - In ``functional/image-reboot/``, with ``t5106``. A upatch with a
+       uprobe and a policy label on a file of the root disk: the next
+       boot restores it from the initrd, which has no file at that
+       path, ``init`` completes, and the probe and the label are in the
+       file the boot finds, a copy renamed over the loaded one
+   * - ``t5109-restore-leaves-out``
+     - In ``functional/image-reboot/``, with ``t5106``. Two upatches
+       whose uprobe target the next boot does not find as built, one
+       gone with the guest's ``/tmp`` and one on the root disk replaced
+       by another build: ``init`` completes in the initrd without them,
+       their archives are gone, the journal names each with its reason,
+       and ``status`` lists both as not restored under
+       ``BinariesCovered`` with the verdict ``degraded``; the unload
+       directive of one and a load of the other take their entries away
 
 ``tamperproof`` (6)
 ~~~~~~~~~~~~~~~~~~~
@@ -658,7 +795,8 @@ signed config image.
    * - ``t6138-upatch-integrity``
      - A mutated loader, the payload binding, links by pin or id
    * - ``t6139-serializer-runs``
-     - Repeated peeks and concurrent drains
+     - Repeated peeks, a printed map that is not drained, and concurrent
+       drains
    * - ``t6140-status-keyrings``
      - Status reports both keyrings with each certificate's frozen key
    * - ``t6141-policy-inheritance``
@@ -741,6 +879,11 @@ signed config image.
        renamed or opened, and the second mount is not unmounted,
        remounted or mounted over; each refusal is counted, and nothing
        reaches the namespace of ``init``
+   * - ``t6160-shipped-units``
+     - The timer, reconcile and enroll services as a target package
+       ships them, with no drop-in, start the runtime image's binary: no
+       run of the timer and reconcile services is refused the identity
+       pin or counts as ``ObjGet``
 
 ``bpm`` (7)
 ~~~~~~~~~~~
@@ -753,8 +896,9 @@ signed config image.
      - Covers
    * - ``t7001-bpm-cli``
      - Subcommands, reference validation before network access, source
-       and tree configuration lines, ``install``, ``upgrade`` and
-       ``uninstall`` refused without enforcement
+       and tree configuration lines, ``config register add`` refusing a
+       certificate that is not ML-DSA-87 or not DER, ``install``,
+       ``upgrade`` and ``uninstall`` refused without enforcement
    * - ``t7002-bpm-info``
      - READMEs of local and OCI packages, archive integrity, a download
        kept in a memory file rather than in ``/tmp``, one key
@@ -762,9 +906,13 @@ signed config image.
        control characters of a README and of a member name shown as
        ``?`` by ``info``, ``info upatches`` and ``info data``
    * - ``t7003-bpm-key``
-     - ``bpm key`` from files and OCI references, ``bpm pull``, which
+     - ``bpm key`` from files and OCI references, ``key add`` refusing a
+       certificate that is not ML-DSA-87 or not DER, ``bpm pull``, which
        replaces no file, not even after a failed digest, and names none
-       after a layer title that is not a package name
+       after a layer title that is not a package name; as root, in a
+       private mount namespace, ``key add`` and ``config register add``
+       installing the DER certificate they read and nothing for one
+       they refuse, and the trusted set loading from the installed key
    * - ``t7004-bpm-repo-update``
      - The repository update unit and timer and their package
        scriptlets, as text
@@ -776,10 +924,16 @@ signed config image.
        upatches of a tree select, which a Java upatch beside them does
        not trip, and of an entry no target would take,
        each before anything is uploaded, its refusal to extend a tree
-       without ``--tree-id`` or with another tree's id, A-to-B tree
+       without ``--tree-id`` or with another tree's id, to start
+       one where a manifest is served without its layers, and to extend
+       another generation than ``--parent-digest`` names, the one entry
+       of a package ``--entry`` names, A-to-B tree
        signing-key rotation with explicit predecessor verification, and
        an ``oci://`` package taken by its tag and ``--package-digest``,
-       refused when the tag serves another manifest
+       refused when the tag serves another manifest, and the ``accepts``
+       list ``--accept-from`` signs, which the next generation carries,
+       ``--accept-none`` drops, and which takes neither the tree itself,
+       what is no tree ID nor a seventeenth tree
    * - ``t7006-policy-labels``
      - Beefile policy declarations are serialized into the signed
        upatch section, a path with a pattern as it is written;
@@ -793,7 +947,8 @@ signed config image.
    * - ``t7008-bpm-tree-show``
      - ``bpm tree show`` prints the manifest digest and the signed
        document verbatim, ``fixes`` included, refuses a signature by
-       another key, a wrong certificate, a tampered layer and a document
+       another key, a classical certificate, a wrong certificate, a
+       tampered layer and a document
        ``tree sync`` would refuse with the errno sync reports, and
        writes nothing to the registry; with ``--walk`` prints a tree
        never sealed as without it and every segment of a tree sealed
@@ -807,12 +962,22 @@ signed config image.
        512 operations, never splits an append, tags the sealed manifest
        ``segment-<k>`` with its bytes unchanged and keeps a tag an earlier
        run left, starts the next segment with the sealed head, digest and
-       a ``history_root`` recomputed independently, carries ``fixes`` and
+       a ``history_root`` recomputed independently and the snapshot of
+       the operations in effect there, recomputed as well, in a manifest
+       tagged ``snapshot-<hex>`` for its digest, which two trees of one
+       repository each keep, keeps a ``delete`` that reaches some
+       nodes of an ``add`` in the snapshot and drops both once one
+       reaches all, stops at a snapshot that is missing or not the one
+       named, refuses an append that would leave a snapshot longer than
+       8 MiB and takes the ``delete`` that empties it, carries
+       ``fixes`` and
        selectors across a seal, refuses a current segment that does not
        verify, refuses an XDP ``add`` whose class a live ``add`` of a
        sealed segment selects and takes it once a later segment deleted
-       that ``add``, and fetches no sealed segment for an ``add`` without
-       XDP classes
+       that ``add``, reading the snapshot and no sealed segment, fetches
+       none for an ``add`` without XDP classes either, and on a copy of
+       the tree signed without snapshots fetches every sealed segment by
+       digest and refuses one that is not the one named
    * - ``t7010-bpm-slow-registry``
      - A registry that trickles a package fast enough for the low-speed
        limit is cut off at the transfer's total deadline
@@ -828,6 +993,16 @@ signed config image.
        carries a token, with registry credentials set as without; a
        challenge whose scheme only starts with ``Bearer`` or ``Basic``
        gets neither a token nor credentials
+   * - ``t7013-bpm-tree-create``
+     - ``bpm tree create`` publishes a signed first generation without
+       operations, which ``bpm tree show`` verifies, with the trees
+       ``--accept-from`` names, each once; refuses a reference that
+       holds a publication, its own, another tree's or another key's,
+       and one whose manifest is served without a layer, a tree that
+       accepts itself and its usage errors, each without writing to the
+       registry; another reference of the repository takes a tree of its
+       own; ``bpm tree append`` extends the tree from sequence number 1
+       and carries its ``accepts`` list
    * - ``t7101-bpm-tree``
      - Tree sync with a selector
    * - ``t7102-bpm-tree-sequential``
@@ -856,11 +1031,22 @@ signed config image.
      - In ``functional/bpm-segments/``, a VM of its own, so that the node
        starts without a tree, on a tree ``bpm tree append --segment-ops
        2`` published and a bundle that lowers the walk limits to 4 and 6
-       operations. A new node refuses a walk past its limit before it
-       fetches a sealed segment, then walks back through four segments,
-       past the running limit, and applies them with the tree eventlog,
-       ``tree_op`` records, projection root and outcomes of the
-       operations taken as one publication; a node inside the current
+       operations. A new node joins through the snapshot its segment
+       names: it refuses one the registry lost, one that is not the
+       one named and one that holds another number of operations than
+       the segment says, with nothing recorded, a dry run fetches the segment
+       and the snapshot and no sealed segment, and a join killed at the
+       artifact of a snapshot operation sends a keepalive with no
+       window and without ``tree_log_mismatch``, and goes on with the
+       same snapshot
+       after the tree sealed again, then walks from it, with the tree
+       eventlog, ``tree_op`` records, projection root and outcomes of
+       the snapshot and the operations after it; its keepalive window
+       starts at the join, which the body names in ``join_seq``. On a
+       copy of the tree
+       signed without snapshots, a new node refuses a walk past its
+       limit before it fetches a sealed segment, and a dry run walks
+       back through four segments, past the running limit. A node inside the current
        segment fetches only it; a walk stopped between two segments, at
        a registry request held, or with an operation pending, resumes
        with a shorter walk and applies no operation twice; a forked
@@ -877,9 +1063,10 @@ signed config image.
      - ``status --keepalive``: the keys of the body in order, its tree
        keys and mask as ``state.json`` and the outcomes record have them
        over the last 7 operations, the bundle's lowered window,
-       flags bit 4 after a sync is killed after its load, and after the
-       sync the loaded set its mask folds to and the masks of node A and
-       node B
+       flags bit 4 and the verdict ``degraded`` after a sync is killed
+       after its load, with ``status`` naming the operation under
+       ``TreeApplied``, and after the sync ``TreeApplied`` ``OK``, the
+       loaded set its mask folds to and the masks of node A and node B
    * - ``t7110-bpm-tree-window``
      - In ``functional/bpm-segments/``, after ``t7108``, with the
        keepalive window lowered to 7 operations: ``status --keepalive``
@@ -887,7 +1074,8 @@ signed config image.
        ``base_root`` and mask of the outcomes record over the last 7
        operations up to the head, from inside a segment older than the
        recorded one, as the window slides with each segment and while an
-       operation is pending, its operations past ``last_seq`` not reached
+       operation is pending, its operations past ``last_seq`` not
+       reached, and the ``join_seq`` of ``state.json``
    * - ``t7111-bpm-tree-manifest``
      - The signed layers of a publication served under a manifest that
        is not the one ``bpm tree append`` writes are refused before the
@@ -927,6 +1115,105 @@ signed config image.
        install refuses: neither the archive nor the version lands in
        what the bind shows, nothing is loaded and no state is written.
        Without a bind it installs again.
+   * - ``t7117-bpm-tree-id``
+     - A subscription that names its tree with ``tree_id``, on a node
+       that follows a tree: the node stays, under ``leave_check``, when
+       the tree named is not the one published, the publication of the
+       tree named is taken, and a ``tree_id`` that is no tree ID is
+       refused before any fetch
+   * - ``t7118-bpm-tree-leave``
+     - In ``functional/bpm-migrate/``, a VM of its own. A node without a
+       tree is refused, under ``tree_identity``, a publication of
+       another tree than the one named. A node that follows a tree
+       stays on it under a subscription without ``tree_id``; a dry run
+       reports the leave, in a message and under ``leaving`` of its
+       report, and makes none; a sync leaves the tree, with an
+       ``upatch_unload`` of the reason ``tree_leave`` for each upatch the
+       tree loaded, in name order, then a ``tree_leave`` event of the
+       cursor and root, and joins the new tree from its first
+       operation; ``status`` reads ``ok`` and the evidence verifies
+       after it; the node does not leave for a publication older than
+       the one it left that tree at, and joins the tree again at one
+       that is not
+   * - ``t7119-bpm-tree-service``
+     - In ``functional/bpm-migrate/``, after ``t7118``. A subscription
+       that names a tree service nothing answers at fails the sync under
+       ``assignment_fetch`` and leaves the node on its tree with what
+       the tree loaded; one that names a service and a reference, a
+       repository and a service's authority, or an authority the
+       config image does not hold, though the host does, is refused
+       before the node asks anyone. Against
+       :src:`testing/helper/tree-mock.py`: a node the service assigns
+       no tree syncs nothing and writes a report whose ``assigned`` is
+       false over the one at its path; an assignment without a
+       reference fails
+       under ``assignment_parse``; a status 503, an assignment past
+       4 KiB and a service under another authority, which gets no
+       query, fail under ``assignment_fetch``; a service does not move
+       the node to a tree whose publication does not accept the one it
+       follows, and moves it to one that does, with a ``tree_leave``
+       event for the tree it leaves; a move killed after the leave has
+       the node on the tree it joins at the generation the leave
+       checked, with nothing applied, from where a service sends it
+       neither to a tree that does not accept that one nor to an older
+       generation of it, and the next sync applies the tree without a
+       second ``tree_leave`` event; the node syncs the tree the
+       service assigns it, and its query names its attestation key and
+       its tenant's token
+   * - ``t7120-bpm-tree-empty``
+     - In ``functional/bpm-migrate/``, after ``t7119``. A node told to
+       follow a tree that ``bpm tree create`` published without
+       operations leaves its tree, measured, and joins the empty one at
+       sequence number 0 with nothing loaded and no tree record but the
+       leave; a second sync changes
+       nothing; the first operation ``bpm tree append`` adds is applied
+       as sequence number 1, with ``status`` ``ok`` and evidence that
+       verifies, and a delete takes the upatch out again
+   * - ``t7121-bpm-tree-leave-segments``
+     - In ``functional/bpm-migrate/``, after ``t7120``. A node told to
+       follow a tree of three segments that name no snapshot leaves its
+       tree, and a sync killed after the leave has it on the new tree at
+       the first segment's generation, manifest and head, with nothing
+       applied, no record of a leave in progress and one ``tree_leave``
+       event; the next sync fetches that segment again and applies the
+       six operations of the three segments in order, with ``status``
+       ``ok``. Back on the tree it came from, the node leaves for the
+       same tree with its snapshots: the killed sync has it at the
+       newest segment's generation, manifest and head, with the join
+       through the snapshot that segment names recorded and not begun;
+       the next sync fetches the snapshot once and no sealed segment,
+       and applies the operations of the snapshot and of the segment
+       that select the node, with ``status`` ``ok``
+   * - ``t7122-bpm-tree-stuck``
+     - In ``functional/bpm-migrate/``, after ``t7121``. A node joins a
+       tree whose first operation names an artifact the registry no
+       longer serves: every sync fails under
+       ``artifact_fetch_or_verify`` with the cursor at 0, nothing loaded
+       and no record added. A signed config that names another tree
+       takes the node off the stuck one, with a ``tree_leave`` event at
+       the cursor it stopped at, and the node applies the other tree to
+       its head through its snapshot, with ``status`` ``ok`` and a
+       ``state.json`` that names the repository it synced that tree from
+   * - ``t7124-bpm-tree-rejoin``
+     - In ``functional/bpm-migrate/``, after ``t7122``. A node leaves a
+       tree at generation 6 and joins it again, as its segments name no
+       snapshot. Its first sync stops in
+       the first segment on an artifact the registry no longer serves,
+       with a state that names that sealed segment. The registry then
+       serves generation 5 at the reference: the sync fails under
+       ``tree_rejoin`` with the state and the eventlog unchanged. With
+       generation 6 served again the node applies the tree to its head,
+       with ``status`` ``ok``
+   * - ``t7123-bpm-tree-limit``
+     - In ``functional/bpm-limit/``, a VM of its own, run only when the
+       family is named. The test build lowers the upatches a target
+       holds from 4096 to 96, and the tree adds 97. A node that follows
+       it loads 96; the sync stops at the last add under
+       ``upatch_install``, again on the next run with nothing changed,
+       and a load by hand reports ``upatches_full``. An unload makes
+       room for the add, and a signed config that names another tree
+       takes the node off with every upatch unloaded and ``status``
+       ``ok``. The test prints how long the loads and the unloads took
 
 ``otel`` (8)
 ~~~~~~~~~~~~
@@ -938,25 +1225,34 @@ signed config image.
    * - Test
      - Covers
    * - ``t8001-otel-map``
-     - OTLP mapping, retries, S3 uploads, tenant IDs, the insecure
-       override
+     - OTLP mapping, retries, S3 uploads, the insecure override, the
+       per-CPU sum in a JSON line
    * - ``t8002-map-export-config``
-     - Map export settings
+     - Map export and enroll settings
    * - ``t8003-systemd-map-export``
-     - Exporter units and timers and their package scriptlets, as text
+     - Exporter units and timers, runtime image paths across every
+       shipped rootfs service, and package scriptlets, as text
    * - ``t8004-status-otel``
      - ``status --keepalive``, ``status --otel`` without a TPM or an
        endpoint, and the keepalive log record: its string body, its one
        quote attribute and a body JSON cannot carry
    * - ``t8005-tls-policy``
-     - TLS 1.3 with ``X25519MLKEM768`` only
+     - TLS 1.3 with a hybrid ML-KEM group only, the key shares the
+       client sends and the group a server selects. For a host in
+       ``tls.classical_hosts``: the ``secp384r1`` key share, the group
+       a server ends up with, a hybrid group before ``secp384r1`` and
+       ``secp384r1`` before ``X25519``, the fallback
+       to ``secp521r1`` or ``X25519`` where the server has nothing else,
+       the refusal of ``secp256r1`` alone, and that the name's address is
+       not covered
    * - ``t8006-otel-transport``
-     - OTLP environment variables, headers and limits
+     - OTLP environment variables, headers and limits, the tenant token
+       as a bearer token
    * - ``t8007-keepalive-fixtures``
      - Every digest, root, set hash, mask and tree key of the keepalive
        fixtures recomputes from their example tree
    * - ``t8101-map-export-all``
-     - ``upatch map --all`` and JSON lines
+     - ``upatch map --all`` and JSON lines, the tenant token one map sends
    * - ``t8102-otel-backend``
      - The map-export service and timer with decoders
    * - ``t8103-otel-serialized-metric``
@@ -1037,19 +1333,23 @@ signed config image.
        ``node_ops``, a node first seen past seq 0 reading ``gap`` and
        ``healthy``, and a shield below the window still ``shielded``
    * - ``t9111-pipeline-segments``
-     - A backward walk on real data, run by ``host.sh`` after ``t9110`` on
-       a second fresh edge node and node B: ``bpm tree append
-       --segment-ops 2`` sealing three segments, a node without tree state
-       and a node behind inside a sealed segment both fetching it by its
-       digest, as the registry's access log shows, then applying forwards
-       with the masks ``VQ==`` and ``mg==``, no walk once both are at the
-       new segment's base, keepalives over all three segments and both
-       nodes ``healthy``
+     - A join through a snapshot and a backward walk on real data, run
+       by ``host.sh`` after ``t9110`` on a second fresh edge node and
+       node B: ``bpm tree append --segment-ops 2`` sealing three
+       segments, a node without tree state joining through the snapshot
+       at seq 2 without a request for a sealed segment and a node behind
+       inside a sealed segment fetching it by its digest, as the
+       registry's access log shows, then applying forwards with the
+       masks ``UA==`` and ``mg==``, no walk once both are at the new
+       segment's base, keepalives that start at seq 0 and at the join
+       the body names, and both nodes ``healthy`` without being peers,
+       the joiner with its base unverified
    * - ``t9112-activation``
      - Enrollment through credential activation on a real vTPM, run by
-       ``host.sh`` after ``t9110`` on the same nodes: an endorsement
-       certificate from the edge node's own test CA chaining through
-       ``attest challenge --ek-ca``, another node's CA refused, the
+       ``host.sh`` after ``t9110`` on the same nodes: the endorsement
+       key on P-384 in the evidence, its certificate from the edge
+       node's own test CA chaining through ``attest challenge --ek-ca
+       --require-p384-ek``, another node's CA refused, the
        challenge refused by another node, the answer verified with
        ``--expect-credential``, and the key moving from ``untrusted`` to
        ``enrolled`` in the backend
@@ -1062,8 +1362,14 @@ signed config image.
        agent at seq 1, a JVM its user manager starts refusing
        ``badDecoder.jar``'s input by the guard, then ``--op delete``, the
        agent retired at seq 2 and a JVM started after it without the
-       guard, with ``5 head`` and ``6 set`` of the node's status at each
-       step
+       guard, then ``java-pqc-tls`` the same way at seq 3 and 4: while
+       the node has it, a JVM client, pinned to ``SunJSSE`` or not, and
+       a JVM server doing their TLS on BouncyCastle and completing a
+       handshake only in TLS 1.3 with ``X25519MLKEM768``, refusing the
+       ``X25519``, ``P-384`` and TLS 1.2 peers they take without it,
+       and a JVM that ran at the load taking every peer; on SunJSSE
+       taking every peer after, with ``5 head`` and ``6 set`` of the
+       node's status at each step
    * - ``t9114-app-sandbox``
      - The ``app-sandbox`` upatch from its sources to a node and back,
        run by ``host.sh`` last, on a fourth fresh edge node and an empty
@@ -1079,6 +1385,52 @@ signed config image.
        unlabeled program denied nothing, then ``--op delete`` and the
        program unrestricted at seq 2, with ``5 head`` and ``6 set`` of
        the node's status at each step
+   * - ``t9115-tls-pqc-kex``
+     - The ``tls-pqc-kex`` upatch from its sources to a node and back,
+       run by ``host.sh`` last, on x86-64, on a sixth fresh edge node
+       and an empty registry: the test stops if the copied
+       ``libssl.so.3`` has a different build ID from the one the source's
+       offsets require, then ``bpm build --uprobe-file`` signs the copy's
+       build ID,
+       ``bpm push`` and ``bpm tree append`` by reference and
+       ``--package-digest``, the node loading it at seq 1 and labeling a
+       copy of ``openssl``, the copy's ``s_server`` refusing every TLS
+       handshake but TLS 1.3 with ML-KEM once restarted and not before,
+       the ``kex`` counters by server and key exchange, then ``--op
+       delete`` and every handshake completing at seq 2, with ``5 head``
+       and ``6 set`` of the node's status at each step
+   * - ``t9121-tree-service-retry``
+     - A tree service that does not answer, run by ``host.sh`` after
+       ``t9111`` on the edge node of the second pair, with
+       :src:`testing/helper/tree-mock.py` on the host as the service:
+       the node activating ``config-assign`` and assigned the tree it
+       follows, with nothing changed; an operation appended and the
+       node's next query kept without an answer, so that the sync
+       ``shirudo-bpm-tree-sync.timer`` starts fails under
+       ``assignment_fetch`` after 30 seconds and leaves the node at its
+       seq with its upatch loaded; the timer starting the sync again a
+       minute after that run, with nothing else starting it, the
+       service answering and the node applying the operation and
+       loading its upatch
+   * - ``t9122-tree-snapshots``
+     - A join and a leave through the newest snapshot, run by
+       ``host.sh`` after ``t9114`` on a fifth fresh edge node, with
+       :src:`testing/helper/tree-mock.py` on the host as the tree
+       service: two trees of two sealed segments each, with snapshots
+       at seq 2 and 4; a node without tree state joining the first
+       through the snapshot at seq 4, with no request for the one at
+       seq 2 or for a sealed segment, as the registry's access log
+       shows, ``tree_op`` events for the operations in effect there and
+       the one after, and ``join_seq`` in its keepalive body; the
+       service naming the second tree and the node leaving the first
+       for it through its snapshot at seq 4 the same way, with the
+       unload and the ``tree_leave`` event between the two joins in
+       evidence that ``attest verify`` accepts; a registry that lost
+       the newest snapshot, or serves the one at seq 2 for its digest,
+       refusing the join with nothing recorded or loaded and the leave
+       with the node's tree records unchanged and its upatch loaded;
+       and a second tree that does not accept the first refusing the
+       leave the same way
 
 Quickstart and quick guides
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1088,28 +1440,30 @@ quick guides against one interactive VM. It checks that the target is
 ready, denies the documented operations, and loads and unloads a signed
 upatch. It checks that the TPM answers a credential challenge and that
 the evidence matches the predicted register. The remaining guides check
-an upatch's map counter and install and remove a package through a local
+a upatch's map counter and install and remove a package through a local
 OCI registry. The macOS workflow checks the Lima template with
 ``limactl validate``.
 
 Unit suites and fuzz targets
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The unit suites in :src:`testing/unit/` cover 50 of the modules in
+The unit suites in :src:`testing/unit/` cover these modules in
 :src:`util/`: ``attest``, ``bpm_cleanup``, ``bpm_install``, ``bpm_oci``,
 ``bpm_package``, ``bpm_state``,
 ``bpm_tree``, ``bpm_tree_overlap``, ``bpm_tree_state``, ``chain``,
 ``chain_history``, ``conditions``, ``config_update``, ``crypto_openssl``,
-``curl``, ``eventlog``, ``format``, ``hex``, ``identity``, ``io``,
+``curl``, ``enroll``, ``eventlog``, ``format``, ``hex``, ``http``,
+``identity``, ``image_cache``, ``io``,
 ``json``, ``kconfig``, ``kernel_abi``,
 ``keepalive``, ``keepalive_quote``, ``kernel_build_id``,
 ``kernel_prereq``, ``kernel_release``, ``keys``, ``log``, ``measured``,
-``options``,
-``paths``, ``report``, ``runtime_agent``, ``runtime_tar``, ``runtime_tree``, ``seal``,
-``selinux``, ``sign``, ``string``, ``sysinfo``,
-``timefmt``, ``upatch``,
-``upatch_decode``, ``upatch_pins``, ``upatch_resolve``, ``upatch_verify``,
-``uprobe_target`` and ``xdp``, and
+``options``, ``paths``, ``report``, ``runtime_agent``, ``runtime_tar``,
+``runtime_tree``, ``seal``, ``selinux``, ``sign``,
+``stock_kernel`` (stock profile only), ``string``, ``sysinfo``, ``tenant``,
+``timefmt``, ``tpm``, ``tree_service``, ``upatch``, ``upatch_decode``,
+``upatch_files``, ``upatch_maps``, ``upatch_pins``, ``upatch_resolve``,
+``upatch_usdt``, ``upatch_verify``, ``uprobe_target``, ``usdt`` and
+``xdp``, and
 ``overflow`` the arithmetic of
 :src:`include/shirudo/overflow.h`. ``jar`` covers the
 ``shirudo-build`` checks of a Java agent's jar in
@@ -1120,12 +1474,45 @@ packing of a runtime patch's archive in
 :src:`tools/shirudo-build/runtime.c`: an unsorted tar that names no
 directory comes out as the canonical tar the target's reader takes, a
 canonical tar as itself, and a path twice or as a file and a directory
-is refused. ``quote_check`` covers the rows of
+is refused. ``tree_snapshot`` covers the
+snapshot a sealed segment leaves in
+:src:`tools/shirudo-build/tree-snapshot.c`: the adds no delete took
+back, a delete of some nodes kept with its add, a segment that is not
+the next one refused, a segment that is not sealed, with and without
+operations, the limit of 4,096 operations and the 8 MiB of its
+document. One case goes through every run of up to four adds and
+deletes of two upatches, one of them under each selector of two sites:
+the snapshot holds the operations the format's rule keeps however the
+run was sealed into segments, every way for runs of up to three
+operations and as one segment or one per operation for runs of four, and
+a node at either site or at neither loads from the operations kept what
+it loads from all of them.
+``quote_check`` covers the rows of
 ``shirudo-quote-check`` in :src:`tools/quote-check/row.c`, on quotes a
-software P-256 key signs: every reject reason, the signer's qualified
+software P-384 key signs: every reject reason, the signer's qualified
 name, the empty PCR selection and the base64 of each field. The other
 modules are reached through the test helpers, the fuzz targets and the binaries
 the functional tests run.
+
+On stock kernels the ``upatch_pins`` suite checks that the payload,
+probed files and first uprobe path have separate records.
+
+The ``image_cache`` suite interrupts an HTTPS fetch during a stalled DNS
+lookup and checks that the command removes the staging directory and
+restores the SIGINT disposition. It checks cleanup after a failed lookup
+as well. It also checks that a fetch first removes the staging directory
+a killed fetch left behind and asks for the removal of its mapping.
+It keeps the staging directory when mapping removal fails and checks
+that a later fetch can clean it up. It also checks publication and reuse
+of a complete cached image.
+
+The ``bpm_state`` suite reopens the pending package record at each phase.
+``bpm_install`` checks that discarding an incomplete version preserves the
+old one and leaves the version name free for retry. ``config_update``
+checks that an obsolete stage can stay on disk without appearing as a
+selection for the next boot. ``seal`` checks that staged output only
+appears under its final name after publication and preserves existing
+output.
 
 .. list-table::
    :header-rows: 1
@@ -1137,7 +1524,8 @@ the functional tests run.
      - Evidence as ``attest verify`` reads it, and challenges
    * - ``attest-report``
      - The report ``attest verify`` prints on evidence, as text and as
-       JSON, which give the same checks and verdict
+       JSON, which give the same checks, failures and verdict, and the
+       counts in the JSON add up to the checks
    * - ``beefile``
      - A Beefile
    * - ``bpm-index``
@@ -1163,11 +1551,18 @@ the functional tests run.
      - Map data a Lua decoder reads
    * - ``elf``
      - The build ID of a uprobe target binary
+   * - ``enroll``
+     - The challenge and the result of an enrollment service as a
+       target reads them, and the DMI board asset tag it takes its EC2
+       instance ID from
    * - ``eventlog``
      - The eventlog and its replay
    * - ``image``
      - Runtime image bootstrap settings and a config image's verity
        superblock
+   * - ``jar``
+     - A Java agent's jar, and a manifest in a jar written around it, as
+       ``shirudo-build`` checks them
    * - ``json``
      - The JSON parser
    * - ``kconfig``
@@ -1196,9 +1591,14 @@ the functional tests run.
    * - ``tpm-wire``
      - TPM structures in evidence
    * - ``tree``
-     - A upatch tree publication
+     - A upatch tree publication, and a snapshot of a tree
+   * - ``tree-service``
+     - The assignment of a tree service as a target reads it, and the
+       ``shirudo://`` endpoint that names one
    * - ``tree-state``
-     - The tree's ``state.json``, eventlog and outcome lines
+     - The tree's ``state.json``, eventlog and outcome lines, a record
+       that starts at a join among them, the record of a leave and of
+       the trees a target left
    * - ``upatch``
      - A ``.upatch`` container and its decoder table
    * - ``upatch-info``
@@ -1215,23 +1615,32 @@ Backend tests
 
 The SQL tests of :src:`tools/backend/test/` cover the backend's schema
 against a ClickHouse container (:ref:`testing-backend`): the quote
-check of every record and the reasons a record is refused, a key's
+check of every record and the reasons a record is refused, the tenant
+a record is filed under (``test/ingest-tenant-stub``), a key's
 trust from ``untrusted`` to ``enrolled``, each status check and the
-history it reads, ``node_vulns`` and its inputs, the
+history it reads, peers kept within a tenant (``test/status-peers``),
+a node held only against its own tenant's tree (``test/status-head``),
+``node_vulns`` and its inputs, an image's SBOM read only by the nodes
+of its tenant (``test/vulns-cases``), the
 retention script and the views that keep boot baselines, the tree
-ingest job on a single publication and on a walk over sealed segments,
+ingest job on a single publication, for no tenant and for two tenants
+under one ``tree_id``, and on a walk over sealed segments,
 the SBOM scan job on a store that holds an image in every state, the
 SBOM put job into a ``file://`` and an ``s3://`` store, again and with
-another SBOM, and what it refuses (``test/sbom-put``), the label put job
-and the labels each node reads from it (``test/labels-put``), the
+another SBOM, for no tenant and for two tenants each scanned alone, and
+what it refuses (``test/sbom-put``), the label put job
+and the labels each node reads from it, within its tenant
+(``test/labels-put``), the
 enroll put job, a key bound once and what it refuses
-(``test/enroll-put``), the helper that allows builds
+(``test/enroll-put``), the tenants put job, a tenant added once and
+what it refuses (``test/tenants-put``), the helper that allows builds
 (``test/put-shirudo-build``), the shield put job, a second version of
 a shield and what it refuses (``test/shields-put``), and the queries
 of :src:`tools/xtop/sql/`, with the names and types of their columns,
 over nodes healthy, unhealthy, stale and without a tree or an image, a
 tree with one upatch deployed and one still rolling out, the shields
-available to append beside those trees, and the findings and images of
+available to append beside those trees and another tenant's tree of the
+same tree_id, and the findings and images of
 their SBOMs (``test/xtop-nodes``, ``test/xtop-shields``,
 ``test/shields-put``, ``test/xtop-sbom``).
 
@@ -1253,8 +1662,8 @@ Coverage by area
    * - Area
      - Tests
    * - Signed loading
-     - ``t2002``, ``t2101``, ``t3101``, ``t3105``, ``t6102``,
-       ``t6117``, ``t6138``. Fuzz: ``cms``, ``upatch``,
+     - ``t2002``, ``t2101``, ``t3101``, ``t3105``, ``t3131``,
+       ``t6102``, ``t6117``, ``t6138``. Fuzz: ``cms``, ``upatch``,
        ``prog-metadata``
    * - Admission
      - ``t6005``, ``t6101``, ``t6102``, ``t6103``, ``t6104``,
@@ -1266,16 +1675,20 @@ Coverage by area
        ``t6109``, ``t6138``
    * - Maps, links and serializers
      - ``t3003``, ``t3004``, ``t3005``, ``t3102``, ``t6109``,
-       ``t6138``, ``t6139``, ``t8101``, ``t8103``
+       ``t6138``, ``t6139``, ``t8101``, ``t8103``. Unit:
+       ``upatch_maps``, the outline of a decoded map
    * - Load and unload
      - ``t3101``, ``t3103``, ``t3104``, ``t3105``, ``t4102``,
        ``t6116``, ``t6122``, ``t6128``. Unit: ``kernel_abi``
    * - Attach kinds
      - Offline metadata: ``t3006``, ``t3007``, ``t3008``, ``t3009``,
-       ``t3010``. Loaded on a target: fentry (fixtures), ``lsm``
+       ``t3010``, ``t3015``. Loaded on a target: fentry (fixtures), ``lsm``
        (``t9101``), ``cgroup_skb`` and netfilter (``t6116``),
        ``uprobe``, ``uretprobe``, ``uprobe.multi``, ``uretprobe.multi`` and
-       ``uprobe.multi.s`` (``t3107``)
+       ``uprobe.multi.s`` (``t3107``), ``usdt`` and ``usdt.s`` (``t3123``),
+       a ``uprobe`` restored at boot (``t5108``) and left out at one
+       (``t5109``), a probed file replaced under a loaded upatch
+       (``t3122``). Unit: ``upatch_files``, ``upatch_pins``
    * - bpffs pins and mounts
      - ``t4101``, ``t6105``, ``t6106``, ``t6108``, ``t6120``,
        ``t6121``
@@ -1292,20 +1705,22 @@ Coverage by area
        ``t6140``
    * - Signing keys and the trusted set
      - ``t2001``, ``t2002``, ``t2003``, ``t2004``, ``t2005``,
-       ``t5003``. Unit: ``io``
+       ``t5003``, ``t5010``, ``t5101``. Unit: ``crypto_openssl``,
+       ``io``, ``keys``
    * - TPM register
      - ``t4001``, ``t4003``, ``t4101``, ``t4102``, ``t4103``,
-       ``t6125``, ``t6128``, ``t6143``, ``t6144``. Unit: ``chain``
+       ``t6125``, ``t6128``, ``t6143``, ``t6144``. Unit: ``chain``, ``tpm``
    * - Attestation
-     - ``t2003``, ``t2005``, ``t4003``, ``t4004``, ``t4102``,
-       ``t4104``, ``t9105``, ``t9109``, ``t9112``. Fuzz: ``attest``,
-       ``attest-report``, ``tpm-wire``
+     - ``t2003``, ``t2005``, ``t4003``, ``t4004``, ``t4008``,
+       ``t4102``, ``t4104``, ``t9105``, ``t9109``, ``t9112``. Fuzz:
+       ``attest``, ``attest-report``, ``tpm-wire``. Unit:
+       ``crypto_openssl``
    * - Eventlog
      - ``t4002``, ``t4007``, ``t4102``, ``t5007``, ``t6114``, ``t6128``.
        Fuzz: ``eventlog``. Unit: ``eventlog``, ``io``
    * - Boot and initrd
-     - ``t1006``, ``t4002``, ``t4101``, ``t5006``, ``t6115``,
-       ``t6126``, ``t6157``. Unit: ``kernel_prereq``
+     - ``t1006``, ``t4002``, ``t4101``, ``t5006``, ``t5010``,
+       ``t6115``, ``t6126``, ``t6157``. Unit: ``kernel_prereq``
    * - Config images
      - ``t4004``, ``t5001`` to ``t5008``, ``t5101`` to ``t5105``,
        ``t6112``, ``t6127``, ``t6130``, ``t6132``. Fuzz: ``config``,
@@ -1321,15 +1736,20 @@ Coverage by area
      - ``t3011``, ``t5004``, ``t7005``, ``t7007``, ``t7008``, ``t7009``,
        ``t7101``, ``t7102``, ``t7103``, ``t7104``, ``t7105``, ``t7106``,
        ``t7107``, ``t7108``, ``t7109``, ``t7110``, ``t7113``,
-       ``t9105``, ``t9109``, ``t9110``, ``t9111``.
-       Fuzz: ``tree``,
+       ``t9105``, ``t9109``, ``t9110``, ``t9111``, ``t9121``,
+       ``t9122``.
+       Fuzz: ``tree``, ``tree-service``,
        ``tree-state``, ``kconfig``. Unit: ``bpm_tree``,
-       ``bpm_tree_overlap``, ``bpm_tree_state``, ``chain_history``,
+       ``bpm_tree_overlap``, ``bpm_tree_state``, ``tree_service``,
+       ``tree_snapshot``,
+       ``chain_history``,
        ``kernel_build_id``, ``kernel_release``
    * - Policy labels
      - upatch labels and Beefile serialization: ``t3109``, ``t7006``.
-       Unauthorized policy-xattr changes: ``t6111``. Task and socket
-       inheritance: ``t6141``, ``t6142``
+       Labels at boot restore: ``t5108``. A labeled file without its
+       label in ``status``: ``t3122``. Unauthorized policy-xattr
+       changes: ``t6111``. Task and socket inheritance: ``t6141``,
+       ``t6142``. Unit: ``upatch_files``
    * - Telemetry
      - ``t4006``, ``t4104``, ``t6139``, ``t7109``, ``t7110``, ``t8001`` to
        ``t8007``, ``t8101`` to ``t8106``, ``t9101`` to ``t9105``,
@@ -1349,7 +1769,7 @@ Coverage by area
        ``t7001``, ``t8001``. Unit: ``log``
    * - Build and packaging
      - ``t0005``, ``t0007``, ``t1003``, ``t1004``, ``t1005``,
-       ``t7004``, ``t8003``
+       ``t6160``, ``t7004``, ``t8003``
    * - CI scripts
      - ``t0001`` to ``t0008``
    * - Parsers
@@ -1368,8 +1788,8 @@ The threats are those of :doc:`/security/threat-model`.
    * - Threat
      - Tests
    * - T1 Loading unsigned BPF
-     - ``t2002``, ``t3101``, ``t6102``, ``t6103``, ``t6104``,
-       ``t6107``, ``t6108``, ``t6138``
+     - ``t2002``, ``t3101``, ``t3131``, ``t6102``, ``t6103``,
+       ``t6104``, ``t6107``, ``t6108``, ``t6138``
    * - T2 Detaching or replacing enforcement
      - ``t6101``, ``t6105``, ``t6106``, ``t6107``, ``t6108``,
        ``t6109``, ``t6116``, ``t6119``, ``t6120``, ``t6121``,
@@ -1391,8 +1811,10 @@ The threats are those of :doc:`/security/threat-model`.
      - ``t7002``, ``t7003``, ``t7005``, ``t7101``, ``t7102``,
        ``t7103``, ``t7104``, ``t7105``, ``t7106``, ``t7107``, ``t7108``,
        ``t8005``, ``t9105``
-   * - T8 Quantum-capable adversaries
-     - ``t2001``, ``t2002``, ``t5001``, ``t8005``
+   * - T8 Quantum and cryptanalytic attacks
+     - ``t2001``, ``t2002``, ``t2003``, ``t2004``, ``t5001``, ``t5003``,
+       ``t5010``, ``t5101``, ``t7001``, ``t7003``, ``t7008``, ``t8005``.
+       Unit: ``bpm_package``, ``crypto_openssl``, ``keys``
    * - T9 A target lying about its state
      - ``t4001``, ``t4003``, ``t4004``, ``t4102``, ``t9105``, ``t9112``
    * - T10 An attempt that leaves no trace
@@ -1418,7 +1840,9 @@ tests assert that a refusal moves its counter:
 
    * - Counter
      - Test
-   * - ``LoadNotLoader``, ``ProgAttach``, ``ObjPin``, ``BpfCommand``
+   * - ``LoadNotLoader``
+     - ``t3131``, ``t6108``
+   * - ``ProgAttach``, ``ObjPin``, ``BpfCommand``
      - ``t6108``
    * - ``ObjGet``, ``PinUnlink``, ``PinRename``, ``BpffsUmount``
      - ``t6108``, ``t6159``
@@ -1477,8 +1901,6 @@ Most of these attacks are open threats in
   ``BPM_OCI_SCHEME``, ``BPM_OCI_CA_FILE``, proxy variables,
   ``SSLKEYLOGFILE``. ``t6136`` covers the dynamic
   loader's variables only.
-- A repository index or tree publication signed with a classical
-  algorithm.
 - Removing an empty sealed directory, ``chattr`` on sealed files, POSIX
   ACLs on them, and a hard link of a labeled inode into an unsealed
   directory. ``t6118`` covers hard links into sealed directories only.
@@ -1525,10 +1947,7 @@ Commands and procedures
 - ``upatch load`` or ``upatch unload`` refusing ``tampered`` for a
   stale ``--expect-chain``. Only ``attest verify`` is tested with that
   option.
-- ``status --show-full``, and ``--include-eventlog`` on a target:
-  ``t4007`` reads a log on the host.
-- ``upatch rewrite-rodata`` in ``shirudo-build``, which
-  ``kernel-obs`` uses to rewrite its watch lists.
+- The eventlog section of ``status --show-full`` on a target.
 - The ``kernel-cve`` packages, and :src:`tools/put-shields`, which
   builds and pushes them. A copy of an earlier Beefile of them is a
   seed of the ``beefile`` fuzz target.
@@ -1572,7 +1991,8 @@ several of them are tested, the counter is not.
 Attach kinds
 ~~~~~~~~~~~~
 
-- ``tp_btf`` and ``kretprobe`` have no test, offline or on a target.
+- ``kretprobe`` has no test, offline or on a target. ``tp_btf`` is
+  covered by ``t3121`` alone, on ``sched_process_exit``.
 - kprobe override is checked offline only (``t3008``).
 - ``t3119`` runs its cases for a tagged function only on a kernel whose
   BTF carries the tags. On another kernel it checks the refusal instead.
@@ -1602,7 +2022,7 @@ Parsers and units
 
 - The dm-verity superblock check in :src:`util/config_image.c` has no
   fuzz target. ``t5001`` covers truncation and unsupported fields.
-- 37 of the 76 modules in :src:`util/` have no unit suite of their own.
+- 31 of the 80 modules in :src:`util/` have no unit suite of their own.
 
 Related
 -------

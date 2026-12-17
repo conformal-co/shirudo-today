@@ -45,7 +45,7 @@ int cms_sign(struct sign_io *io,
  * Opens the private key and checks, on that descriptor, that it is a
  * regular file of mode 0600. The descriptor, or -errno logged.
  */
-int open_signing_key(const char *pkey_path);
+int open_signing_key(const char *cmd, const char *pkey_path);
 
 /*
  * SHIRUDO_SIGNER, or NULL when it is unset or empty: a command run by

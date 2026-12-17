@@ -30,7 +30,7 @@ STAMP_FILE="${TEST_VM_BUNDLE_STAMP:-${BUNDLE_DIR}/.stamp}"
 STAMP_INPUTS="${TEST_VM_BUNDLE_INPUTS:-}"
 PACKAGE_CERT="${TEST_VM_PACKAGE_CERT:-}"
 OPERATOR_KEYS_DIR="${HOST_PRIVATE_DIR}/operator-keys"
-RUNTIME_PREP_VERSION=4
+RUNTIME_PREP_VERSION=7
 TEST_VM_MODE=${TEST_VM_MODE:-verity}
 RUNTIME_DISK_SIZE="${TEST_VM_RUNTIME_DISK_SIZE:-8G}"
 BUILD_CONTAINER="${BUILD_CONTAINER:-1}"
@@ -259,8 +259,12 @@ for dependency in \
 done
 # The Debian libguestfs appliance brings up its network with dhclient,
 # which Ubuntu 24.04 no longer installs; without it apt in the appliance
-# reaches nothing.
-[[ "$TEST_VM_HOST_PKG" != apt ]] || require_command dhclient isc-dhcp-client
+# reaches nothing. Arch's does with dhcpcd, which its libguestfs package
+# only suggests.
+case "$TEST_VM_HOST_PKG" in
+apt) require_command dhclient isc-dhcp-client ;;
+pacman) require_command dhcpcd dhcpcd ;;
+esac
 if [[ "$TEST_VM_ARCH" == aarch64 ]]; then
 	require_command objcopy binutils binutils
 	require_command zstd zstd zstd

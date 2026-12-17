@@ -22,6 +22,7 @@
 #include <shirudo/string.h>
 
 #include "compile.h"
+#include "package.h"
 #include "log.h"
 #include "malloc.h"
 
@@ -131,8 +132,8 @@ static int clang_major(const char *clang, __u64 *major)
 
 static int clang_refuse(void)
 {
-	pr_err("install clang %d or later, such as clang-19 on Debian 12 (apt install clang-19), and name it with CLANG=<absolute path>",
-	       CLANG_MIN_MAJOR);
+	pr_err("%s: install clang %d or later, such as clang-19 on Debian 12 (apt install clang-19), and name it with CLANG=<absolute path>",
+	       build_cmd, CLANG_MIN_MAJOR);
 	return -ENOENT;
 }
 
@@ -149,58 +150,95 @@ static int clang_choose(const char **clang)
 	*clang = CLANG_PATH;
 	if (named && named[0]) {
 		if (named[0] != '/') {
-			pr_err("CLANG=%s is not an absolute path; PATH is not searched",
-			       named);
+			pr_err("%s: CLANG=%s is not an absolute path; PATH is not searched",
+			       build_cmd, named);
 			return -EINVAL;
 		}
 		*clang = named;
 		by = "CLANG=";
 	}
 	if (clang_major(*clang, &major)) {
-		pr_err("%s%s does not run as clang", by, *clang);
+		pr_err("%s: %s%s does not run as clang", build_cmd, by, *clang);
 		return clang_refuse();
 	}
 	if (major < CLANG_MIN_MAJOR) {
-		pr_err("%s%s is clang %llu; -mcpu=v4 needs clang %d or later",
-		       by, *clang, major, CLANG_MIN_MAJOR);
+		pr_err("%s: %s%s is clang %llu; -mcpu=v4 needs clang %d or later",
+		       build_cmd, by, *clang, major, CLANG_MIN_MAJOR);
 		return clang_refuse();
 	}
 	return 0;
 }
 
-static const char *locate_bpf_headers(void)
+static bool readable_under(const char *dir, const char *name)
 {
-	static const char installed[] = "-I" BPF_INCDIR;
-	static const char in_tree[] = "-I./vendor/libbpf";
-	struct stat st;
+	char path[PATH_MAX];
 
-	if (stat("./vendor/libbpf/bpf/bpf_helpers.h", &st) == 0)
-		return in_tree;
-	if (stat(BPF_INCDIR "/bpf/bpf_helpers.h", &st) == 0)
-		return installed;
-	return NULL;
+	return strsprintf(path, sizeof(path), "%s/%s", dir, name) >= 0 &&
+	       !access(path, R_OK);
 }
 
-static const char *locate_shirudo_bpf_headers(void)
+/*
+ * The nearest directory up from start that holds a shirudo checkout's
+ * BPF headers, the vendored libbpf ones and bpf/lib, into root.
+ */
+static bool checkout_root(const char *start, char root[PATH_MAX])
 {
-	static const char in_tree[] = "-I./bpf/lib";
-	static const char installed[] = "-I" BPF_INCDIR;
-	struct stat st;
+	char *slash;
 
-	if (stat("./bpf/lib/serializer.h", &st) == 0)
-		return in_tree;
-	if (stat(BPF_INCDIR "/serializer.h", &st) == 0)
-		return installed;
-	return NULL;
+	if (!realpath(start, root))
+		return false;
+	for (;;) {
+		if (readable_under(root, "bpf/lib/serializer.h") &&
+		    readable_under(root, "vendor/libbpf/bpf/bpf_helpers.h"))
+			return true;
+		slash = strrchr(root, '/');
+		if (!slash || slash == root)
+			return false;
+		*slash = '\0';
+	}
+}
+
+/*
+ * The -I options for libbpf's headers and shirudo's: those of the
+ * checkout the source lies in or the current directory lies in, else the
+ * installed ones. Never none, which would leave clang to find another
+ * libbpf in the host's /usr/include.
+ */
+static int bpf_includes(const char *source, char *libbpf, char *own,
+			size_t cap)
+{
+	char start[PATH_MAX], root[PATH_MAX], *slash;
+	bool found = false;
+
+	if (strscpy(start, source, sizeof(start)) >= 0) {
+		slash = strrchr(start, '/');
+		if (slash)
+			*slash = '\0';
+		found = checkout_root(slash ? start : ".", root);
+	}
+	if (found || checkout_root(".", root)) {
+		if (strsprintf(libbpf, cap, "-I%s/vendor/libbpf", root) < 0 ||
+		    strsprintf(own, cap, "-I%s/bpf/lib", root) < 0)
+			return -ENAMETOOLONG;
+		return 0;
+	}
+	if (readable_under(BPF_INCDIR, "bpf/bpf_helpers.h") &&
+	    readable_under(BPF_INCDIR, "serializer.h")) {
+		own[0] = '\0';
+		return strscpy(libbpf, "-I" BPF_INCDIR, cap) < 0 ?
+		       -ENAMETOOLONG : 0;
+	}
+	pr_err("%s: no BPF headers for %s: no shirudo checkout holds it or the current directory, and %s has none",
+	       build_cmd, source, BPF_INCDIR);
+	return -ENOENT;
 }
 
 int build_compile(const char *source, const char *output,
-		  const char *vmlinux_h, const char *extra_cflags,
-		  const char *shirudo_bpf_incdir)
+		  const char *vmlinux_h, const char *extra_cflags)
 {
 	const char *argv[BUILD_MAX_ARGS] = {};
+	char inc_libbpf[PATH_MAX + 8], inc_own[PATH_MAX + 8];
 	char inc_vmlinux[1024 + 8];
-	char inc_shirudo_bpf_buf[PATH_MAX + 8];
 	char vmlinux_dir[1024];
 	char *cf_copy = NULL;
 	const char *clang;
@@ -214,7 +252,7 @@ int build_compile(const char *source, const char *output,
 		return ret;
 
 	if (strscpy(vmlinux_dir, vmlinux_h, sizeof(vmlinux_dir)) < 0) {
-		pr_err("vmlinux.h path too long: %s", vmlinux_h);
+		pr_err("%s: vmlinux.h path too long: %s", build_cmd, vmlinux_h);
 		return -ENAMETOOLONG;
 	}
 	{
@@ -228,6 +266,9 @@ int build_compile(const char *source, const char *output,
 	if (strsprintf(inc_vmlinux, sizeof(inc_vmlinux), "-I%s",
 		       vmlinux_dir) < 0)
 		return -ENAMETOOLONG;
+	ret = bpf_includes(source, inc_libbpf, inc_own, sizeof(inc_libbpf));
+	if (ret)
+		return ret;
 
 	push(argv, &n, clang);
 	push(argv, &n, "-target");
@@ -262,26 +303,18 @@ int build_compile(const char *source, const char *output,
 	if (!extra_cflags || !str_contains(extra_cflags, TARGET_ARCH_PREFIX))
 		push(argv, &n, TARGET_ARCH_DEFINE);
 	push(argv, &n, inc_vmlinux);
-	{
-		const char *inc_bpf = locate_bpf_headers();
-
-		if (inc_bpf)
-			push(argv, &n, inc_bpf);
-	}
-	{
-		const char *inc_shirudo_bpf = locate_shirudo_bpf_headers();
-
-		if (shirudo_bpf_incdir) {
-			if (strsprintf(inc_shirudo_bpf_buf,
-				       sizeof(inc_shirudo_bpf_buf), "-I%s",
-				       shirudo_bpf_incdir) < 0)
-				return -ENAMETOOLONG;
-			inc_shirudo_bpf = inc_shirudo_bpf_buf;
-		}
-
-		if (inc_shirudo_bpf)
-			push(argv, &n, inc_shirudo_bpf);
-	}
+	push(argv, &n, inc_libbpf);
+	if (inc_own[0])
+		push(argv, &n, inc_own);
+#ifdef BPF_SYS_INCDIR
+	/*
+	 * Last, so that no header of the build host's architecture shadows
+	 * one above: libbpf's usdt.bpf.h includes <linux/errno.h>, whose
+	 * <asm/errno.h> a multiarch host keeps here.
+	 */
+	push(argv, &n, "-idirafter");
+	push(argv, &n, BPF_SYS_INCDIR);
+#endif
 	push(argv, &n, "-c");
 	push(argv, &n, source);
 	push(argv, &n, "-o");
@@ -308,12 +341,12 @@ int build_compile(const char *source, const char *output,
 	pid = fork();
 	if (pid < 0) {
 		ret = -errno;
-		pr_err("fork: %s", strerror(errno));
+		pr_err("%s: fork: %s", build_cmd, strerror(errno));
 		goto out;
 	}
 	if (pid == 0) {
 		execv(clang, (char *const *)argv);
-		fprintf(stderr, "exec %s: %s\n", clang, strerror(errno));
+		pr_err("%s: run %s: %s", build_cmd, clang, strerror(errno));
 		_exit(127);
 	}
 	while (waitpid(pid, &status, 0) < 0) {
@@ -328,11 +361,11 @@ int build_compile(const char *source, const char *output,
 		if (es == 0) {
 			ret = 0;
 		} else {
-			pr_err("clang exited with status %d", es);
+			pr_err("%s: clang exited with status %d", build_cmd, es);
 			ret = -EIO;
 		}
 	} else if (WIFSIGNALED(status)) {
-		pr_err("clang killed by signal %d", WTERMSIG(status));
+		pr_err("%s: clang killed by signal %d", build_cmd, WTERMSIG(status));
 		ret = -EINTR;
 	} else {
 		ret = -EIO;

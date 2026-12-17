@@ -48,7 +48,7 @@ def main():
     mode = sys.argv[1]
     if mode == "tear":
         require(not PIN.exists() and not ARCHIVE.exists(), "stale upatch")
-        config.run("load", "upatch", "load", UPATCH, "--no-precheck")
+        config.run("load", "upatch", "load", UPATCH)
         require(PIN.is_dir() and ARCHIVE.is_file(), "upatch not installed")
         require(keepalive()["count"] >= 1, "the keepalive counts no upatch")
         subprocess.run([*config.fault_command(), "archive-truncate", NAME],
@@ -92,7 +92,7 @@ def main():
                     if cond["type"] == "UpatchesMeasured"]
         require(len(measured) == 1 and measured[0]["status"] == "OK",
                 f"status reports the torn archive: {measured}")
-        require(keepalive()["count"] == 0,
+        require(keepalive()["count"] == len(boot.boot_init_event()["set"]),
                 "the keepalive counts a upatch no boot restored")
     elif mode == "live-again":
         refused_update("live-again", "config-interrupted", 1)

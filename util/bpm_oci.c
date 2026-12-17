@@ -25,6 +25,7 @@
 
 #include "bpm_oci.h"
 #include "crypto.h"
+#include "http.h"
 #include "curl.h"
 #include "hex.h"
 #include "io.h"
@@ -123,34 +124,12 @@ static size_t bpm_write_memory(void *ptr, size_t size, size_t nmemb, void *ud)
 	return n;
 }
 
-/* A download bounded by the size its manifest declares. */
-struct bpm_file_sink {
-	int		fd;
-	int		err;
-	__u64		room;
-	bool		overflow;
-};
-
-static size_t bpm_write_file(void *ptr, size_t size, size_t nmemb, void *ud)
-{
-	struct bpm_file_sink *s = ud;
-	size_t n = size * nmemb;
-
-	if (n > s->room) {
-		s->overflow = true;
-		return 0;
-	}
-	s->room -= n;
-	s->err = write_complete(s->fd, ptr, n);
-	return s->err ? 0 : n;
-}
-
 /* The descriptor is the caller's: a body is restarted in place. */
-static int sink_restart(struct bpm_file_sink *s, int fd, __u64 room)
+static int sink_restart(struct curl_sink_fd *s, int fd, __u64 limit)
 {
 	if (ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) < 0)
 		return -errno;
-	*s = (struct bpm_file_sink){ .fd = fd, .room = room };
+	*s = (struct curl_sink_fd){ .fd = fd, .limit = limit };
 	return 0;
 }
 
@@ -469,7 +448,7 @@ static int curl_once_ex(struct bpm_oci_client *c, const char *method,
 			const char *url, const char *accept,
 			const char *content_type, const void *body, size_t body_len,
 			const char *auth, struct bpm_http_response *r,
-			struct bpm_file_sink *file, bool follow)
+			struct curl_sink_fd *file, bool follow)
 {
 	struct curl_slist *headers = NULL, *next;
 	char errbuf[CURL_ERROR_SIZE] = {};
@@ -524,7 +503,7 @@ static int curl_once_ex(struct bpm_oci_client *c, const char *method,
 	    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers) != CURLE_OK ||
 	    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf) != CURLE_OK ||
 	    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
-	    bpm_curl_deadlines(curl, (file ? file->room : BPM_MAX_HTTP_BODY) +
+	    bpm_curl_deadlines(curl, (file ? file->limit : BPM_MAX_HTTP_BODY) +
 				     body_len))
 		goto setup_failed;
 	/*
@@ -562,7 +541,7 @@ static int curl_once_ex(struct bpm_oci_client *c, const char *method,
 		pr_err("bpm OCI request %s: cannot apply TLS policy", url);
 		curl_easy_cleanup(curl);
 		curl_slist_free_sensitive(headers);
-		return -EHOSTUNREACH;
+		return -EINVAL;
 	}
 	if (body &&
 	    (curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body) != CURLE_OK ||
@@ -571,9 +550,9 @@ static int curl_once_ex(struct bpm_oci_client *c, const char *method,
 		goto setup_failed;
 	if (file) {
 		if (curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE,
-				     (curl_off_t)file->room) != CURLE_OK ||
+				     (curl_off_t)file->limit) != CURLE_OK ||
 		    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
-				     bpm_write_file) != CURLE_OK ||
+				     curl_sink_fd_write) != CURLE_OK ||
 		    curl_easy_setopt(curl, CURLOPT_WRITEDATA, file) != CURLE_OK)
 			goto setup_failed;
 	} else {
@@ -595,16 +574,14 @@ static int curl_once_ex(struct bpm_oci_client *c, const char *method,
 	     curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &effective) ||
 	     !registry_origin(c->base_url, effective)))
 		r->www_auth[0] = '\0';
-	if (cc != CURLE_OK) {
+	if (cc != CURLE_OK)
 		pr_err("bpm OCI request %s: %s", url, errbuf[0] ? errbuf : curl_easy_strerror(cc));
-		status = -1;
-	}
 	if (file && cc == CURLE_FILESIZE_EXCEEDED)
-		file->overflow = true;
+		file->err = -EFBIG;
 	curl_easy_cleanup(curl);
 	curl_slist_free_sensitive(headers);
 	tls_ca_cleanup(&c->tls_ca);
-	return status < 0 ? -EHOSTUNREACH : 0;
+	return http_curl_errno(cc);
 
 setup_failed:
 	pr_err("bpm OCI request %s: cannot set up the transfer", url);
@@ -622,7 +599,7 @@ no_memory:
 
 static int curl_once(struct bpm_oci_client *c, const char *method,
 		     const char *url, const char *accept, const char *auth,
-		     struct bpm_http_response *r, struct bpm_file_sink *file,
+		     struct bpm_http_response *r, struct curl_sink_fd *file,
 		     bool follow)
 {
 	return curl_once_ex(c, method, url, accept, NULL, NULL, 0, auth, r, file,
@@ -827,7 +804,7 @@ static int get_bearer_token(struct bpm_oci_client *c, const char *challenge)
 	cc = curl_easy_perform(curl);
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &r.status);
 	if (cc != CURLE_OK) {
-		ret = -EHOSTUNREACH;
+		ret = http_curl_errno(cc);
 		goto out;
 	}
 	if (r.status >= 300) {
@@ -912,7 +889,7 @@ int bpm_oci_get_file(struct bpm_oci_client *c, const char *url,
 		     const char *accept, int fd, __s64 size)
 {
 	struct bpm_http_response r = {};
-	struct bpm_file_sink sink = {};
+	struct curl_sink_fd sink = {};
 	char auth[BPM_OCI_AUTH_VALUE_SIZE];
 	int ret;
 
@@ -957,9 +934,7 @@ int bpm_oci_get_file(struct bpm_oci_client *c, const char *url,
 	}
 	memzero_explicit(auth, sizeof(auth));
 	/* A failed write ends the transfer too; it, not the transfer, is the cause. */
-	if (sink.overflow)
-		ret = -EFBIG;
-	else if (sink.err)
+	if (sink.err)
 		ret = sink.err;
 	if (!ret && (r.status < 200 || r.status >= 300))
 		ret = r.status == 404 ? -ENOENT : -EACCES;

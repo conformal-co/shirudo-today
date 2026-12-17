@@ -5,6 +5,15 @@ description: Writes, builds, signs, inspects and packages a shirudo upatch. Cove
 
 # upatch
 
+When adding or changing an external dependency used by a upatch or its
+build, check `.github/dependabot.yml` and add any uncovered manifest
+directory for an ecosystem Dependabot supports. Keep an explicit update
+path for dependency sources it cannot manage.
+
+Pin every container image used by a upatch build as
+`<image>:<tag>@sha256:<digest>`. Use the image index digest for a
+multi-architecture image.
+
 
 `Documentation/upatches/` is the reference: `learn/concepts.rst`, then
 under `write/` the attach kinds, maps, arenas and serializers, decoders,
@@ -102,7 +111,7 @@ mechanism and its limits.
 - Test on the kernel it ships to: the load, the refused call with its
   error as user space sees it, the calls that must keep working, and a
   workload around the function. The test VM's kernel is built with
-  `CONFIG_BPF_FMODRET_SCAN` (`testing/kernel/kernel-ci.conf`). A kernel
+  `CONFIG_BPF_FMODRET_SCAN` (`kernel/kernel-ci.conf`). A kernel
   artifact staged before that has no tags, and only declared targets
   load on it: look at its BTF as above.
 
@@ -199,6 +208,10 @@ shirudo build --unload <name> --keys-dir <keys> -o <name>.unload.upatch \
   `--payload-sha256`, in a Beefile `type = "python"` and the like, and
   the loader of a runtime is the upatch named `<type>-runtime`
   (`Documentation/upatches/write/runtime-patches.rst`).
+- `shirudo build --bpf <prog>.bpf.c` compiles and embeds the ELF bytes
+  in an unsigned `.upatch`. It also accepts a precompiled `.bpf.o`.
+  Every command that reads a `.upatch` refuses these artifacts, and
+  `upatch load` and `upatch info` say what the file is.
 
 ## Build a package
 
@@ -221,6 +234,7 @@ the `.rodata` a rodata entry wrote, the quickest check of a generator.
 
 ```sh
 shirudo bpm push <name>-<version>.bee oci://<registry>/<namespace>/<repo> --keys-dir <keys>
+shirudo bpm tree create oci://<registry>/<repository> --tree-id <id> [<create-options>]
 shirudo bpm tree append <name>-<version>.bee oci://<registry>/<repository> [<append-options>]
 shirudo bpm tree show oci://<registry>/<repository> --cert <keys>/cert.der [--reference <ref>] [--walk]
 ```
@@ -229,16 +243,22 @@ shirudo bpm tree show oci://<registry>/<repository> --cert <keys>/cert.der [--re
 `--new-index` for the first package of a namespace and never after.
 `BPM_OCI_SCHEME=http` is for a registry on the loopback only. `tree
 append` adds a load or delete operation to a signed upatch tree that
-targets sync; `Documentation/reference/cli/bpm.rst` lists its options.
+targets sync, and starts the tree where there is none; `tree create`
+publishes one without operations, for a tree targets follow before its
+first. `Documentation/reference/cli/bpm.rst` lists their options.
 It refuses an `add` whose XDP programs select a device class another
 upatch of the tree selects on the same nodes, in any segment: give each
 class to one upatch, or the two entries selectors that exclude each
 other. A segment that holds `--segment-ops` operations (64 by default,
 1 to 512) is sealed and tagged `segment-<k>`, and the append starts the
-next one; keep the `segment-*` tags in the registry, since targets walk
-back through the sealed segments by digest: up to 65,536 operations from
-where they are, or 1,048,576 for one that has applied none, past which
-`bpm tree sync` refuses with the `segment_walk` phase. A target refuses
+next one, which names a snapshot of the operations still in effect,
+tagged `snapshot-<hex>` for its digest; an `add` that would leave more
+than 4096 in effect, or a snapshot longer than 8 MiB, is refused. Keep
+the `segment-*` and `snapshot-*` tags in the registry: a target that
+joins loads the snapshot, and one that is behind walks back through the
+sealed segments by digest, up to 65,536 operations from where it is,
+past which `bpm tree sync` refuses with the `segment_walk` phase. A
+target refuses
 a segment that does not start from its own `history_root`, or whose
 operations up to its cursor differ from the ones it processed
 (`history_base`, `history_prefix`), so never republish a sealed segment

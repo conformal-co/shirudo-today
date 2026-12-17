@@ -68,10 +68,10 @@ with no blanks, each in standard base64 with padding:
        keepalives of one node.
    * - ``sig``
      - The marshalled ``TPMT_SIGNATURE`` over ``attest``: ECDSA with
-       SHA-256.
+       SHA-384.
    * - ``ak``
      - The marshalled ``TPMT_PUBLIC`` of the attestation key, without
-       the ``TPM2B`` size: the fixed-template P-256 ECDSA primary under
+       the ``TPM2B`` size: the fixed-template P-384 ECDSA primary under
        the endorsement hierarchy that :doc:`/reference/cli/attest` uses.
        ``000b`` and the SHA-256 of these bytes is the key's name, which
        identifies the node. The quote's signer is the key's qualified
@@ -88,7 +88,7 @@ malformed UTF-8, is not sent either; the body ``status`` builds is never
 one.
 
 The keepalive uses ``map_export.otel_endpoint``,
-``map_export.tenant_id``, ``map_export.otel_insecure``,
+``map_export.otel_insecure``,
 ``map_export.otel_retries`` and ``map_export.otlp_max_bytes``.
 ``status --otel`` exits ``1`` when the export fails and ``2`` when the
 ``map_export.*`` settings are invalid.
@@ -103,17 +103,18 @@ The body is the record the quote covers, the bytes that ``status
 or newline between tokens, no trailing newline, at most 4095 bytes. Its
 23 keys are always present and come in the order of the tables below,
 which group them as identity, health, upatch tree and loaded set; a key
-that does not apply is ``null``, never left out. A hash is 64 lowercase
-hex digits. An integer is a JSON number with no sign, fraction or
-exponent.
+that does not apply is ``null``, never left out. A node that joined its
+tree through a snapshot, or is joining it through one, has ``join_seq``
+after ``mask`` as a 24th. A hash is 64 lowercase hex digits. An integer
+is a JSON number with no sign, fraction or exponent.
 
 .. code-block:: none
 
    Identity      schema boot_id version_id config_root kernel_release
                  image_id image_version image_root
    Health        verdict cond flags tamper integrity
-   Upatch tree   tree_id generation base_seq last_seq base_root
-                 projection_root mask
+   upatch tree   tree_id generation base_seq last_seq base_root
+                 projection_root mask [join_seq]
    Loaded set    set_sha256 count not_ok
 
 A collector reads a condition, a tamper counter and an integrity counter
@@ -184,7 +185,8 @@ carries only the outcomes.
        or ``ok``.
    * - ``cond``
      - integer
-     - The seven conditions, two bits each, 0 to 16383.
+     - The first eight conditions of ``status``, two bits each, 0 to
+       65535.
    * - ``flags``
      - integer
      - Bits that qualify what the body reports.
@@ -229,9 +231,14 @@ carries only the outcomes.
    * - 6
      - ``XdpCovered``
      - 12 and 13
+   * - 7
+     - ``BinariesCovered``
+     - 14 and 15
 
 Each pair is ``00`` not evaluated, ``01`` ``OK``, ``10`` ``WARN`` or
-``11`` ``ALERT``. All seven ``OK`` is ``5461``.
+``11`` ``ALERT``. All eight ``OK`` is ``21845``. ``TreeApplied``, the
+ninth condition of ``status``, has no pair: it warns when
+``pending.json`` is there, which ``tree_op_pending`` of ``flags`` says.
 
 The bits of ``flags``:
 
@@ -261,6 +268,7 @@ The bits of ``flags``:
      - ``tree_op_pending``
      - A tree operation was left in flight: ``pending.json`` existed
        before or after the read, after a sync stopped mid-operation.
+       ``verdict`` is then not ``ok``.
    * - 5
      - ``snapshot_unsettled``
      - ``state.json`` kept changing while the body was read, which the
@@ -268,13 +276,19 @@ The bits of ``flags``:
    * - 6
      - ``integrity_unavailable``
      - The integrity counters cannot be read; ``integrity`` is ``null``.
+   * - 7
+     - ``tree_leaving``
+     - The node is leaving its tree: the record of the leave existed
+       before or after the read. The tree keys and the loaded set are
+       then of a node between two trees.
 
-Upatch tree
+upatch tree
 ~~~~~~~~~~~
 
 Where the node is in the upatch tree it follows and what it did at each
-operation of a window of the last 512. All seven keys are ``null`` when
-the node follows no tree or its tree state cannot be read. The window
+operation of a window of the last 512. The seven keys that are always
+present are ``null`` when the node follows no tree or its tree state
+cannot be read. The window
 and the outcomes come from the outcomes record of
 :doc:`/reference/formats/upatch-tree`, which keeps every operation the
 node processed, those of sealed segments included.
@@ -297,14 +311,19 @@ node processed, those of sealed segments included.
      - integer or ``null``
      - The sequence number the window starts after: the head of the
        recorded publication less 512, or 0 for a tree of 512 operations
-       or fewer.
+       or fewer. On a node that joined its tree through a snapshot, no
+       lower than the ``seq`` of the snapshot.
    * - ``last_seq``
      - integer or ``null``
-     - The last operation the node processed.
+     - The last operation the node processed, 0 until a join through a
+       snapshot is done.
    * - ``base_root``
      - hash or ``null``
-     - The node's projection root after ``base_seq``, 64 zeros at 0.
-       ``null`` with ``tree_log_mismatch``.
+     - The node's projection root after ``base_seq``, 64 zeros at 0, or
+       the root the snapshot's operations left at the ``seq`` of a
+       snapshot the node joined through.
+       ``null`` with ``tree_log_mismatch`` and during a join through a
+       snapshot.
    * - ``projection_root``
      - hash or ``null``
      - The node's projection root after ``last_seq``, as ``state.json``
@@ -312,7 +331,23 @@ node processed, those of sealed segments included.
    * - ``mask``
      - string or ``null``
      - The outcome of every operation of the window. ``""`` for a
-       window of no operation, ``null`` with ``tree_log_mismatch``.
+       window of no operation, ``null`` with ``tree_log_mismatch`` and
+       during a join through a snapshot.
+   * - ``join_seq``
+     - integer
+     - The ``seq`` of the snapshot the node joined its tree through,
+       or is joining it through (:doc:`upatch-tree`), 1 or more. The
+       one key that is not always present: a node that joined at
+       ``seq`` 1, or that follows no tree, has none.
+
+A node works through its snapshot before it has an outcome of the
+window to report, and a join that one sync did not finish goes on at
+the next. Until the join is done the record has ``join_seq``, a
+``last_seq`` of 0, and ``null`` for ``base_root`` and ``mask``.
+``tree_log_mismatch`` is not set for that, because the outcomes record
+starts once the join is done and no line of it is missing.
+``projection_root`` is then the root after the operations of the
+snapshot the node has applied.
 
 ``mask`` is standard base64 with padding of two bits per operation, from
 ``base_seq + 1`` to the head of the recorded publication: ``01``
@@ -341,7 +376,8 @@ upatch or a thousand.
        upatch, sorted by name: the ``set_digest`` form of the ``init``
        event (:doc:`/reference/eventlog`), without the type prefix
        that event gives a Java upatch or a runtime patch, as a tree
-       operation names no payload type. Upatches loaded outside the tree are included.
+       operation names no payload type. upatches loaded outside the tree
+       are included.
    * - ``count``
      - integer
      - The upatches loaded.
@@ -356,7 +392,7 @@ The body of a target with verdict ``ok`` that follows no tree:
 
 .. code-block:: json
 
-   {"schema":"shirudo.keepalive/1","boot_id":"82639935-1127-4dab-91b5-f818eabc7f13","version_id":"d0d7aa800303439023907d1979d917d46a21bec21f816689c138728a28e84af9","config_root":"6d5ed552f448a1c07e3b9d24f5a86c1e0b7d93f2c4e5a6b7180c9d2e3f4a5b6c","kernel_release":"7.3.0-bpf-next+","image_id":null,"image_version":null,"image_root":null,"verdict":"ok","cond":5461,"flags":0,"tamper":[15,0,0,0,0,1,0,0,0,0,0,8,0,0,0,0,0,1,0,0,1,0,0,0,0,0,7,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0],"integrity":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"tree_id":null,"generation":null,"base_seq":null,"last_seq":null,"base_root":null,"projection_root":null,"mask":null,"set_sha256":"5f0c2e8b7a1d4c3f9e6b2a0d8c7f1e3b5a9d4c2e6f8b0a1d3c5e7f9b2d4a6c8e","count":1,"not_ok":0}
+   {"schema":"shirudo.keepalive/1","boot_id":"fe726ff4-b0dc-456f-bbc8-3b084ca0b823","version_id":"f6bdf3bac00f389e530f79e9c13ecb59df583dd60b6c2e491fb641f7c3e9b7d3","config_root":"0bf6491fdc7bf8035c6a2ab68f205e966fd6e930003968d76b68c7cd357ad1cc","kernel_release":"7.4-shirudo-ci-20261123","image_id":"test-vm","image_version":"20ca4aaf2e1b","image_root":null,"verdict":"ok","cond":21845,"flags":0,"tamper":[15,0,0,0,0,1,0,0,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"integrity":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"tree_id":null,"generation":null,"base_seq":null,"last_seq":null,"base_root":null,"projection_root":null,"mask":null,"set_sha256":"e464f91ada7cce247eba6d4e32b657ac4c4619c456bef78fa3b37ecc475acf4e","count":1,"not_ok":0}
 
 Keepalive document
 ------------------

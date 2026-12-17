@@ -10,12 +10,14 @@
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
 #include <bpf/bpf.h>
 #include <linux/bpf.h>
 
+#include <shirudo/misc.h>
 #include <shirudo/string.h>
 #include <shirudo/upatch.h>
 
@@ -154,6 +156,18 @@ int upatch_loaded_pins(const char *name)
 	if (ret)
 		return ret;
 	return upatch_pins_loaded(&pins);
+}
+
+int upatch_pinned(const char *name)
+{
+	char dir[PATH_MAX];
+	struct stat st;
+
+	if (upatch_pin_path(dir, sizeof(dir), name, NULL))
+		return -ENAMETOOLONG;
+	if (stat(dir, &st) == 0)
+		return 1;
+	return errno == ENOENT ? 0 : -errno;
 }
 
 static bool link_index(const char *entry, __u32 *out)
@@ -298,64 +312,95 @@ int upatch_uprobe_file_pin(char *out, size_t cap, const char *name, __u32 index,
 }
 
 #ifdef CONFIG_STOCK_KERNEL
-/* A stock kernel's bpffs takes no xattr: a root-only file per upatch. */
-static int pin_record_path(char *out, size_t cap, const char *name)
+/* The stock bpffs has no xattrs. Keep one root-only file per record. */
+static const struct {
+	const char *attr;
+	const char *suffix;
+} pin_records[] = {
+	{ XATTR_PAYLOAD, "pin" },
+	{ XATTR_PROBED, "probed" },
+	{ XATTR_UPROBE_PATH, "uprobe" },
+};
+
+static int pin_record_path(char *out, size_t cap, const char *name, const char *attr)
 {
 	if (!upatch_name_valid(name))
 		return -EINVAL;
-	return strsprintf(out, cap, "%s/%s.pin", PIN_STATE_DIR, name) < 0 ?
-	       -ENAMETOOLONG : 0;
+	for (size_t i = 0; i < ARRAY_SIZE(pin_records); i++) {
+		if (strcmp(attr, pin_records[i].attr))
+			continue;
+		return strsprintf(out, cap, "%s/%s.%s", PIN_STATE_DIR, name,
+				  pin_records[i].suffix) < 0 ? -ENAMETOOLONG : 0;
+	}
+	return -EINVAL;
 }
 
-int upatch_pin_payload_set(const char *name,
-			   const __u8 payload[UPATCH_PAYLOAD_HASH_LEN])
+int upatch_pin_record_set(const char *name, const char *attr, const void *value, size_t len)
 {
 	char path[PATH_MAX];
 	int ret;
 
-	ret = pin_record_path(path, sizeof(path), name);
+	ret = pin_record_path(path, sizeof(path), name, attr);
 	if (!ret)
 		ret = seal_mkdir_p(PIN_STATE_DIR, 0700);
 	if (!ret)
-		ret = seal_write_file(path, payload, UPATCH_PAYLOAD_HASH_LEN,
-				      0600);
+		ret = seal_write_file(path, value, len, 0600);
 	return ret;
 }
 
-int upatch_pin_payload_clear(const char *name)
+int upatch_pin_records_clear(const char *name)
 {
 	char path[PATH_MAX];
+	int first = 0;
+
+	for (size_t i = 0; i < ARRAY_SIZE(pin_records); i++) {
+		int ret = pin_record_path(path, sizeof(path), name, pin_records[i].attr);
+
+		if (ret)
+			return ret;
+		if (unlink(path) && errno != ENOENT && !first)
+			first = -errno;
+	}
+	return first;
+}
+
+int upatch_pin_record_read(const char *name, const char *attr, void *out, size_t cap,
+			   size_t *len)
+{
+	char path[PATH_MAX];
+	__u8 *buf = NULL;
+	size_t n;
 	int ret;
 
-	ret = pin_record_path(path, sizeof(path), name);
-	if (!ret && unlink(path) && errno != ENOENT)
-		ret = -errno;
-	return ret;
+	ret = pin_record_path(path, sizeof(path), name, attr);
+	if (ret)
+		return ret;
+	ret = read_file(path, cap, &buf, &n);
+	if (ret == -EFBIG)
+		return -ERANGE;
+	if (ret)
+		return ret == -ENOENT ? -ENODATA : ret;
+	memcpy(out, buf, n);
+	xfree(buf, n + 1);
+	*len = n;
+	return 0;
 }
 
 /* As getxattr() fails: -ENOENT without the pins, -ENODATA without a record. */
 int upatch_pin_payload(const char *name, __u8 out[UPATCH_PAYLOAD_HASH_LEN])
 {
-	char dir[PATH_MAX], path[PATH_MAX];
-	__u8 *buf = NULL;
-	size_t len = 0;
+	char dir[PATH_MAX];
+	size_t len;
 	int ret;
 
 	if (upatch_pin_path(dir, sizeof(dir), name, NULL))
 		return -ENAMETOOLONG;
 	if (access(dir, F_OK))
 		return -errno;
-	ret = pin_record_path(path, sizeof(path), name);
-	if (!ret)
-		ret = read_file(path, UPATCH_PAYLOAD_HASH_LEN, &buf, &len);
+	ret = upatch_pin_record_read(name, XATTR_PAYLOAD, out, UPATCH_PAYLOAD_HASH_LEN, &len);
 	if (ret)
-		return ret == -ENOENT ? -ENODATA : ret;
-	if (len == UPATCH_PAYLOAD_HASH_LEN)
-		memcpy(out, buf, len);
-	else
-		ret = -EINVAL;
-	xfree(buf, len + 1);
-	return ret;
+		return ret;
+	return len == UPATCH_PAYLOAD_HASH_LEN ? 0 : -EINVAL;
 }
 #else
 int upatch_pin_payload(const char *name, __u8 out[UPATCH_PAYLOAD_HASH_LEN])
@@ -371,6 +416,29 @@ int upatch_pin_payload(const char *name, __u8 out[UPATCH_PAYLOAD_HASH_LEN])
 	return n == UPATCH_PAYLOAD_HASH_LEN ? 0 : -EINVAL;
 }
 #endif
+
+int upatch_pin_uprobe_path(const char *name, char *out, size_t cap)
+{
+	char dir[PATH_MAX];
+#ifdef CONFIG_STOCK_KERNEL
+	size_t len;
+	int ret;
+#else
+	ssize_t n;
+#endif
+
+	if (upatch_pin_path(dir, sizeof(dir), name, NULL))
+		return -ENAMETOOLONG;
+#ifdef CONFIG_STOCK_KERNEL
+	ret = upatch_pin_record_read(name, XATTR_UPROBE_PATH, out, cap - 1, &len);
+	return ret ? ret : span_to_str(out, cap, out, len);
+#else
+	n = getxattr(dir, XATTR_UPROBE_PATH, out, cap - 1);
+	if (n < 0)
+		return -errno;
+	return span_to_str(out, cap, out, (size_t)n);
+#endif
+}
 
 int upatch_each_pinned(int (*cb)(const char *name, void *ctx), void *ctx)
 {

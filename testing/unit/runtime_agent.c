@@ -64,7 +64,7 @@ static void loader_and_patch_paths(void)
 					     sizeof(path)), 0);
 		EXPECT_STREQ(path, want[i].path);
 	}
-	EXPECT_EQ(runtime_agent_path(UPATCH_TYPE_BPF, "x", path, sizeof(path)),
+	EXPECT_EQ(runtime_agent_path(UPATCH_TYPE_SIGNED_BPF, "x", path, sizeof(path)),
 		  -EINVAL);
 }
 
@@ -75,7 +75,7 @@ static void loader_names(void)
 	EXPECT_FALSE(runtime_agent_is_loader(UPATCH_TYPE_PYTHON, "python-runtime2"));
 	EXPECT_FALSE(runtime_agent_is_loader(UPATCH_TYPE_PYTHON, "node-runtime"));
 	EXPECT_FALSE(runtime_agent_is_loader(UPATCH_TYPE_JAVA, "java-runtime"));
-	EXPECT_FALSE(runtime_agent_is_loader(UPATCH_TYPE_BPF, "bpf-runtime"));
+	EXPECT_FALSE(runtime_agent_is_loader(UPATCH_TYPE_SIGNED_BPF, "bpf-runtime"));
 }
 
 /* A loader name belongs to its type: a patch cannot take another's place. */
@@ -89,7 +89,7 @@ static void a_loader_name_of_another_type_is_refused(void)
 				      NULL, 0), -ENOTUNIQ);
 	EXPECT_EQ(runtime_agent_check(UPATCH_TYPE_NODE, "../x", NULL, 0),
 		  -EINVAL);
-	EXPECT_EQ(runtime_agent_check(UPATCH_TYPE_BPF, "x", NULL, 0), -EINVAL);
+	EXPECT_EQ(runtime_agent_check(UPATCH_TYPE_SIGNED_BPF, "x", NULL, 0), -EINVAL);
 }
 
 static void archive_loader_needs_its_entry(void)
@@ -214,7 +214,7 @@ static void display_names(void)
 	EXPECT_STREQ(runtime_type_display(UPATCH_TYPE_JAVA), "Java");
 	EXPECT_STREQ(runtime_type_display(UPATCH_TYPE_NODE), "Node.js");
 	EXPECT_STREQ(runtime_type_display(UPATCH_TYPE_PHP), "PHP");
-	EXPECT_FALSE(runtime_type_display(UPATCH_TYPE_BPF));
+	EXPECT_FALSE(runtime_type_display(UPATCH_TYPE_SIGNED_BPF));
 	EXPECT_TRUE(runtime_type_archive(UPATCH_TYPE_PHP));
 	EXPECT_FALSE(runtime_type_archive(UPATCH_TYPE_NODE));
 }

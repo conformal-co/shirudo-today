@@ -44,7 +44,7 @@ What a target sends
 
 Both timers start their service 5 seconds after boot. The keepalive
 timer starts it again 60 seconds after each run ends, the map-export
-timer 5 seconds after. ``shirudo-map-export.service`` runs only while
+timer 60 seconds after. ``shirudo-map-export.service`` runs only while
 ``/run/shirudo/bpffs/lsm_link`` exists.
 
 A keepalive and a ``bpm tree sync`` stall each other rather than run at
@@ -93,9 +93,8 @@ Before you begin
 
 - On the target, ``shirudo`` stands for the runtime image's binary,
   ``/run/shirudo/runtime/usr/bin/shirudo`` (:ref:`runtime-invocation`).
-- The keepalive and map-export services run that binary through their
-  drop-ins (:ref:`unit-drop-ins`). Without them both services fail on an
-  enforcing target and nothing is sent.
+- The keepalive and map-export services invoke that binary directly
+  (:ref:`unit-drop-ins`).
 - A collector that accepts OTLP over HTTP with JSON bodies, reachable
   from the target over TLS 1.3.
 - On the operator host, the source directory of the target's config
@@ -114,10 +113,8 @@ The destination belongs in the signed config image, in
    .. code-block:: text
 
       map_export.otel_endpoint = https://<collector-host>:4318
-      map_export.tenant_id = <tenant>
 
-   ``<collector-host>`` is the collector's DNS name. ``<tenant>`` is an
-   optional label that the target sends as the ``X-Tenant-ID`` header.
+   ``<collector-host>`` is the collector's DNS name.
 
 #. Build, sign and activate the config, as described in
    :ref:`deliver-packages-config-update`.
@@ -131,7 +128,6 @@ The destination belongs in the signed config image, in
       ...
       map_export.json_path =
       map_export.otel_endpoint =
-      map_export.tenant_id = config-boot-keys
       map_export.otel_insecure = false
       map_export.otel_retries = 3
       map_export.s3_uri =
@@ -156,14 +152,13 @@ The config image accepts these keys:
        ``/v1/metrics``. ``http://`` is allowed only to ``localhost``,
        ``127.0.0.1`` and ``[::1]``, and a URL with a user name or
        password is refused. Default: empty.
-   * - ``map_export.tenant_id``
-     - Value of the ``X-Tenant-ID`` header, 1 to 128 characters from
-       ``A-Z``, ``a-z``, ``0-9``, ``.``, ``_`` and ``-``. Default: empty,
-       no header.
    * - ``map_export.otel_insecure``
      - ``true`` allows ``http://`` to any host and turns off certificate
        and host name checks for ``https://``. The command prints a
-       warning each time. Default: ``false``.
+       warning each time. With ``tenant.token_file`` set, an export
+       that would use either fails: the tenant token is never sent where
+       it can be read or to a collector nothing verified. Default:
+       ``false``.
    * - ``map_export.otel_retries``
      - Retries after a failed request, 0 to 10. Default: 3.
    * - ``map_export.json_path``
@@ -205,7 +200,9 @@ configuration. systemd reads them for both services from
    ``Content-Length``, ``Host`` and ``User-Agent``.
    ``OTEL_EXPORTER_OTLP_CERTIFICATE`` names the CA bundle that signed
    the collector's certificate. ``<token>`` is your collector's ingest
-   token.
+   token. With ``tenant.token_file`` set in ``shirudo.conf``, the
+   target sends the tenant token as the ``Authorization`` header
+   instead, and refuses an ``authorization`` pair here.
 
 #. Make the file readable by root alone:
 
@@ -248,11 +245,13 @@ Set up the collector
 
 The target speaks OTLP/HTTP with JSON bodies and nothing else:
 ``POST <base>/v1/logs`` and ``POST <base>/v1/metrics`` with
-``Content-Type: application/json``, optional ``Content-Encoding: gzip``
-and ``X-Tenant-ID``. It uses TLS 1.3 with the hybrid key exchange groups
-``X25519MLKEM768`` and ``SecP256r1MLKEM768`` only. A collector that
-offers no hybrid group is refused, unless its exact DNS name is in
-``tls.classical_hosts`` in the runtime image's
+``Content-Type: application/json``, optional ``Content-Encoding: gzip``,
+and ``Authorization: Bearer`` with the tenant token when
+``tenant.token_file`` names one. It uses TLS 1.3 with the hybrid key
+exchange groups ``SecP384r1MLKEM1024``, ``X25519MLKEM768`` and
+``SecP256r1MLKEM768`` only. A collector that offers no hybrid group is
+refused, unless its exact DNS name is in ``tls.classical_hosts`` in the
+runtime image's
 ``etc/shirudo/shirudo.conf``, which takes a new runtime image and a
 reboot.
 
@@ -292,6 +291,13 @@ reboot.
 #. Restart the collector. Keep the keepalive body a string on its way
    to storage: a processor that parses it into a structure or rewrites
    it breaks the quote.
+
+The target names no tenant to route by: a header it sends, from its
+config or from ``/etc/shirudo/map-export.env``, says what root on the
+target chose. Route by a credential the backend checks instead, the
+tenant token or a client certificate, or by the key that signed the
+record: the example backend files each keepalive under the tenant its
+attestation key enrolled into (:doc:`/operate/backend/index`).
 
 Any HTTPS server that accepts those two requests works as a destination.
 It answers ``200`` to accept. A ``200`` whose ``partialSuccess`` reports
@@ -340,11 +346,11 @@ Check the pipeline
 
    .. code-block:: console
 
-      target# shirudo upatch map <upatch> <map> --peek
+      target# shirudo upatch map <upatch> <map>
 
-   ``<upatch>`` and ``<map>`` are names from the list. ``--peek`` asks
-   the serializer for the interval it is collecting and leaves it for
-   the timer.
+   ``<upatch>`` and ``<map>`` are names from the list. Printed on
+   standard output, a map's serializer returns the interval it is
+   collecting and leaves it for the timer.
 
 #. Check that the timers run:
 
@@ -420,6 +426,17 @@ eventlog, is read with ``shirudo status --json`` on the target.
        pass retries it at a cost to the target until the device changes
        or the upatch is unloaded. Alert on it, and end it as
        :doc:`/operate/run/read-status` describes.
+   * - ``BinariesCovered``, the eighth pair of ``cond``, at ``10``,
+       ``WARN``
+     - A file a loaded upatch labels or probes runs without it, most
+       often because an upgrade replaced the binary, or the check could
+       not run. The upatch stays loaded and its evidence unchanged, so
+       this pair and the ``degraded`` verdict are what shows it. After
+       a reboot in that state the pair stands for a upatch the boot's
+       restore left out, until the boot after. Run
+       ``shirudo status`` on the target for the file and the reason,
+       and load the upatch again as :doc:`/operate/run/read-status`
+       describes.
    * - A counter of ``tamper`` rises
      - Something on the target tried an operation the guards refused.
        The counters start at zero each boot. See
@@ -436,6 +453,13 @@ eventlog, is read with ``shirudo status --json`` on the target.
    * - Bit 2 of ``flags``, ``tree_log_mismatch``
      - The tree eventlog or the outcomes record does not agree with the
        tree state.
+   * - Bit 4 of ``flags``, ``tree_op_pending``, in several keepalives
+     - A tree operation did not complete, and the verdict is
+       ``degraded``. A sync that was killed or could not fetch the
+       artifact finishes it within a minute; a load the target refuses
+       fails again at every sync. Run ``shirudo status`` on the target
+       for the operation, ``TreeApplied``, and read
+       :doc:`/operate/run/read-status`.
    * - ``version_id`` is not the build you deployed
      - The target runs another shirudo build.
 

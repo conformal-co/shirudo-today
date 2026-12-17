@@ -33,6 +33,8 @@ What it does
   refused. A node is known by the name of its attestation key, never by
   the host name it claims, and its records are ordered by the quote's
   clock.
+- The same collector writes OTLP metrics to type-specific MergeTree
+  tables in ``otel`` database.
 - A tree ingest job that loads every publication of a upatch tree
   through ``shirudo bpm tree show``, which verifies it as a target does,
   and the ``fixes`` its operations carry.
@@ -68,8 +70,8 @@ Files
    * - Path
      - Purpose
    * - :src:`tools/backend/otelcol.yaml`
-     - Collector configuration: OTLP over HTTPS in, ``otel.otel_logs``
-       out.
+     - Collector configuration: OTLP over HTTPS in, logs and metrics to
+       the ``otel`` database.
    * - :src:`tools/backend/clickhouse/tpm_quote_check_function.xml`
      - Declares the ``tpm_quote_check`` function over the
        ``shirudo-quote-check`` program.
@@ -85,6 +87,9 @@ Files
    * - :src:`tools/put-shirudo-build`
      - Allows builds of shirudo, by ``version_id`` or binary, in
        ``shirudo.expected_builds`` (:doc:`maintain`).
+   * - :src:`tools/backend/jobs/tenants-put`
+     - Adds the tenants the backend files rows under
+       (:doc:`tenants-put`).
    * - :src:`tools/backend/jobs/enroll-put`
      - Enrolls the attestation keys a builder created in TPMs, from its
        records (:doc:`enroll-put`).
@@ -119,6 +124,7 @@ Files
    sbom-scan
    sbom-put
    labels-put
+   tenants-put
    enroll-put
    shields-put
    maintain

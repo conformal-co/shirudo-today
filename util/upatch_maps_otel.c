@@ -36,13 +36,14 @@
 
 #include "config.h"
 #include "crypto.h"
+#include "http.h"
 #include "curl.h"
 #include "hex.h"
+#include "image_config.h"
 #include "json.h"
 #include "log.h"
 #include "malloc.h"
 #include "paths.h"
-#include "tenant_id.h"
 #include "upatch_decode.h"
 #include "upatch_maps_otel.h"
 #include "version.h"
@@ -66,7 +67,7 @@
 
 struct otel_response {
 	char		buf[OTEL_RESPONSE_MAX];
-	size_t		len;
+	struct curl_sink_buffer body;
 	__u64		retry_after;
 	bool		retry_after_valid;
 };
@@ -83,6 +84,8 @@ struct otel_state {
 	long timeout_ms;
 	bool gzip;
 	bool insecure_tls;
+	/* http:// to a host other than loopback, by map_export.otel_insecure. */
+	bool cleartext_remote;
 	bool s3_reference;
 	struct curl_slist *headers;
 };
@@ -462,7 +465,8 @@ static void emit_log_map_data(struct json_emit *e,
 				xstrfree(one);
 			}
 			otlp_array_end(e);
-			otlp_kv_string(e, "sum", sum ?: "");
+			if (sum)
+				otlp_kv_string(e, "sum", sum);
 			xstrfree(sum);
 		} else {
 			char *value;
@@ -722,16 +726,15 @@ static int validate_endpoint_security(struct otel_state *st)
 			ret = -EPERM;
 			goto out;
 		}
+		st->cleartext_remote = !loopback_host(host);
 		if (st->opts.allow_insecure)
-			fprintf(stderr, "WARNING: --otel-insecure sends OTLP data to "
-				"http://%s without encryption; data and credentials "
-				"may be intercepted or modified\n", host);
+			pr_warn("otel: map_export.otel_insecure sends OTLP data to http://%s without encryption; data and credentials may be intercepted or modified",
+				host);
 	} else if (strcmp(scheme, "https") == 0) {
 		st->insecure_tls = st->opts.allow_insecure;
 		if (st->insecure_tls)
-			fprintf(stderr, "WARNING: --otel-insecure disables TLS certificate "
-				"and hostname verification for %s; the Collector's "
-				"identity is not verified\n", host);
+			pr_warn("otel: map_export.otel_insecure disables TLS certificate and hostname verification for %s; the collector's identity is not verified",
+				host);
 	} else {
 		ret = -EPROTONOSUPPORT;
 	}
@@ -842,7 +845,6 @@ static bool header_value_ok(const char *s)
 static int add_configured_headers(struct otel_state *st, const char *input)
 {
 	size_t total = input ? strlen(input) : 0, pair_len;
-	bool tenant_seen = false;
 	char *copy, *pair;
 	int ret = 0;
 
@@ -855,8 +857,6 @@ static int add_configured_headers(struct otel_state *st, const char *input)
 		return -ENOMEM;
 	for_each_token(pair, pair_len, copy, total, ",") {
 		char *name, *value, *line, *eq;
-		const char *header;
-		bool tenant;
 		size_t n;
 
 		pair[pair_len] = '\0';
@@ -878,29 +878,20 @@ static int add_configured_headers(struct otel_state *st, const char *input)
 		for (char *p = value + strlen(value);
 		     p > value && isspace((__u8)p[-1]); p--)
 			p[-1] = '\0';
-		tenant = str_equals_nocase(name, "x-tenant-id");
 		if (!header_name_ok(name) || reserved_header(name) ||
+		    (st->opts.tenant_token &&
+		     str_equals_nocase(name, "authorization")) ||
 		    percent_decode(value) != 0 || !header_value_ok(value)) {
 			ret = -EINVAL;
 			break;
 		}
-		if (tenant) {
-			if (st->opts.tenant_id)
-				continue;
-			if (tenant_seen || !tenant_id_valid(value)) {
-				ret = -EINVAL;
-				break;
-			}
-			tenant_seen = true;
-		}
-		header = tenant ? "X-Tenant-ID" : name;
-		n = strlen(header) + strlen(value) + 3;
+		n = strlen(name) + strlen(value) + 3;
 		line = xmalloc(n);
 		if (!line) {
 			ret = -ENOMEM;
 			break;
 		}
-		ret = strsprintf(line, n, "%s: %s", header, value) < 0 ? -E2BIG :
+		ret = strsprintf(line, n, "%s: %s", name, value) < 0 ? -E2BIG :
 		     append_header(st, line);
 		memzero_explicit(line, n);
 		xfree(line, n);
@@ -910,6 +901,47 @@ static int add_configured_headers(struct otel_state *st, const char *input)
 	memzero_explicit(copy, total);
 	xfree(copy, total + 1);
 	return ret;
+}
+
+static int add_tenant_token(struct otel_state *st, const char *token)
+{
+	char line[sizeof("Authorization: Bearer ") + TENANT_TOKEN_MAX] __sensitive;
+	int ret;
+
+	if (!tenant_token_valid(token, strlen(token)))
+		return -EINVAL;
+	ret = strsprintf(line, sizeof(line), "Authorization: Bearer %s",
+			 token) < 0 ? -E2BIG : append_header(st, line);
+	memzero_explicit(line, sizeof(line));
+	return ret;
+}
+
+int otel_tenant_token_load(const struct config *cfg, const char *who,
+			   char token[TENANT_TOKEN_SIZE])
+{
+	const char *path = cfg->tenant_token_file;
+	int ret;
+
+	memzero_explicit(token, TENANT_TOKEN_SIZE);
+	if (!cfg->tenant_valid) {
+		pr_err("%s: the tenant settings are invalid; see shirudo config",
+		       who);
+		return -EINVAL;
+	}
+	if (!path[0])
+		return 0;
+	ret = tenant_token_read(path, token);
+	if (ret)
+		pr_err("%s: tenant.token_file %s cannot be read%s: %s", who,
+		       path, image_config_active() ? " from the config image" : "",
+		       ret == -EINVAL ? "it holds no tenant token" :
+		       strerror(-ret));
+	return ret;
+}
+
+void otel_tenant_token_wipe(void *token)
+{
+	memzero_explicit(token, TENANT_TOKEN_SIZE);
 }
 
 static int configure_state(struct otel_state *st, const char *spec,
@@ -940,6 +972,16 @@ static int configure_state(struct otel_state *st, const char *spec,
 	ret = validate_endpoint_security(st);
 	if (ret)
 		return ret;
+	/*
+	 * The token is a secret every node of the tenant holds: whoever reads
+	 * it asks the tree service and files telemetry as the tenant.
+	 */
+	if (st->opts.tenant_token &&
+	    (st->cleartext_remote || st->insecure_tls)) {
+		pr_err("otel: the tenant token is not sent to %s without TLS that verifies the collector; drop map_export.otel_insecure",
+		       st->host);
+		return -EPERM;
+	}
 	ret = append_header(st, "Content-Type: application/json");
 	if (ret)
 		return ret;
@@ -949,32 +991,16 @@ static int configure_state(struct otel_state *st, const char *spec,
 			return ret;
 	}
 	ret = add_configured_headers(st, headers);
-	if (ret || !st->opts.tenant_id)
-		return ret;
-	if (!tenant_id_valid(st->opts.tenant_id))
-		return -EINVAL;
-	{
-		char line[sizeof("X-Tenant-ID: ") + TENANT_ID_MAX];
-
-		if (strsprintf(line, sizeof(line), "X-Tenant-ID: %s",
-			       st->opts.tenant_id) < 0)
-			return -E2BIG;
-		return append_header(st, line);
-	}
+	if (!ret && st->opts.tenant_token)
+		ret = add_tenant_token(st, st->opts.tenant_token);
+	return ret;
 }
 
-static size_t response_write(char *ptr, size_t size, size_t nmemb, void *ctx)
+/* A reply of OTEL_RESPONSE_MAX bytes or more ends the transfer. */
+static void response_init(struct otel_response *r)
 {
-	struct otel_response *r = ctx;
-	size_t n;
-
-	if (check_mul_overflow(size, nmemb, &n) ||
-	    n > sizeof(r->buf) - 1 - r->len)
-		return 0;
-	memcpy(r->buf + r->len, ptr, n);
-	r->len += n;
-	r->buf[r->len] = '\0';
-	return n;
+	r->body = (struct curl_sink_buffer){ .buf = r->buf,
+					     .cap = sizeof(r->buf) - 1 };
 }
 
 static size_t response_header(char *ptr, size_t size, size_t nmemb, void *ctx)
@@ -1245,6 +1271,7 @@ static noinline_for_stack int otel_post(struct otel_state *st,
 		long status = 0;
 		bool retry;
 
+		response_init(&response);
 		if (!curl) {
 			ret = -ENOMEM;
 			break;
@@ -1259,9 +1286,9 @@ static noinline_for_stack int otel_post(struct otel_state *st,
 		    curl_easy_setopt(curl, CURLOPT_USERAGENT,
 				     "shirudo OTel-OTLP-Exporter-C/1") != CURLE_OK ||
 		    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
-				     response_write) != CURLE_OK ||
+				     curl_sink_buffer_write) != CURLE_OK ||
 		    curl_easy_setopt(curl, CURLOPT_WRITEDATA,
-				     &response) != CURLE_OK ||
+				     &response.body) != CURLE_OK ||
 		    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION,
 				     response_header) != CURLE_OK ||
 		    curl_easy_setopt(curl, CURLOPT_HEADERDATA,
@@ -1292,20 +1319,19 @@ static noinline_for_stack int otel_post(struct otel_state *st,
 			curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
 		if (cc == CURLE_OK && status == 200) {
 			ret = check_partial_success(st->signal, response.buf,
-						    response.len);
+						    response.body.len);
 			curl_easy_cleanup(curl);
 			break;
 		}
 		retry = cc != CURLE_OK ? retryable_curl(cc) :
 			retryable_http(status);
 		if (cc != CURLE_OK)
-			fprintf(stderr, "otel: export attempt %u/%u failed: %s\n",
+			pr_warn("otel: export attempt %u/%u failed: %s",
 				attempt + 1, max_attempts, curl_easy_strerror(cc));
 		else
-			fprintf(stderr, "otel: export attempt %u/%u received HTTP %ld\n",
+			pr_warn("otel: export attempt %u/%u received HTTP %ld",
 				attempt + 1, max_attempts, status);
-		ret = cc == CURLE_OPERATION_TIMEDOUT ? -ETIMEDOUT :
-		     cc != CURLE_OK ? -EHOSTUNREACH : -EREMOTEIO;
+		ret = cc != CURLE_OK ? http_curl_errno(cc) : -EREMOTEIO;
 		curl_easy_cleanup(curl);
 		if (!retry || attempt + 1 == max_attempts)
 			break;
@@ -1375,9 +1401,9 @@ static int otel_open_common(const char *spec, const struct map_view *v,
 						reason, sizeof(reason));
 		if (ret)
 			return ret;
-		fprintf(stderr, "otel: selected %s for %s map %s: %s\n",
-			signal == OTEL_LOG ? "log" : "metric",
-			v->type_name, v->name, reason);
+		pr_info("otel: selected %s for %s map %s: %s",
+			signal == OTEL_LOG ? "log" : "metric", v->type_name,
+			v->name, reason);
 	} else {
 		signal = forced;
 	}
@@ -1777,8 +1803,7 @@ static int validate_s3_endpoint(struct otel_s3_state *st)
 	if (!st->custom_endpoint) {
 		if (st->opts.allow_insecure) {
 			st->insecure_tls = true;
-			fprintf(stderr, "WARNING: --otel-insecure disables TLS certificate "
-				"and hostname verification for Amazon S3\n");
+			pr_warn("otel.s3: map_export.otel_insecure disables TLS certificate and hostname verification for Amazon S3");
 		}
 		return 0;
 	}
@@ -1820,13 +1845,13 @@ static int validate_s3_endpoint(struct otel_s3_state *st)
 			goto out;
 		}
 		if (st->opts.allow_insecure)
-			fprintf(stderr, "WARNING: --otel-insecure sends S3 snapshots and "
-				"credentials to http://%s without encryption\n", host);
+			pr_warn("otel.s3: map_export.otel_insecure sends S3 snapshots and credentials to http://%s without encryption",
+				host);
 	} else if (strcmp(scheme, "https") == 0) {
 		st->insecure_tls = st->opts.allow_insecure;
 		if (st->insecure_tls)
-			fprintf(stderr, "WARNING: --otel-insecure disables TLS certificate "
-				"and hostname verification for S3 endpoint %s\n", host);
+			pr_warn("otel.s3: map_export.otel_insecure disables TLS certificate and hostname verification for S3 endpoint %s",
+				host);
 	} else {
 		ret = -EPROTONOSUPPORT;
 	}
@@ -2004,6 +2029,7 @@ static noinline_for_stack int s3_put(struct otel_s3_state *st,
 		long status = 0;
 		bool retry;
 
+		response_init(&response);
 		if (!curl) {
 			ret = -ENOMEM;
 			break;
@@ -2024,8 +2050,9 @@ static noinline_for_stack int s3_put(struct otel_s3_state *st,
 		curl_easy_setopt(curl, CURLOPT_USERPWD, st->credentials);
 		curl_easy_setopt(curl, CURLOPT_USERAGENT,
 				 "shirudo-S3-Exporter-C/1");
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, response_write);
-		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
+				 curl_sink_buffer_write);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
 		curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, response_header);
 		curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response);
 		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
@@ -2056,13 +2083,12 @@ static noinline_for_stack int s3_put(struct otel_s3_state *st,
 		retry = cc != CURLE_OK ? retryable_curl(cc) :
 			retryable_s3_http(status);
 		if (cc != CURLE_OK)
-			fprintf(stderr, "otel.s3: upload attempt %u/%u failed: %s\n",
+			pr_warn("otel.s3: upload attempt %u/%u failed: %s",
 				attempt + 1, max_attempts, curl_easy_strerror(cc));
 		else
-			fprintf(stderr, "otel.s3: upload attempt %u/%u received HTTP %ld\n",
+			pr_warn("otel.s3: upload attempt %u/%u received HTTP %ld",
 				attempt + 1, max_attempts, status);
-		ret = cc == CURLE_OPERATION_TIMEDOUT ? -ETIMEDOUT :
-		     cc != CURLE_OK ? -EHOSTUNREACH : -EREMOTEIO;
+		ret = cc != CURLE_OK ? http_curl_errno(cc) : -EREMOTEIO;
 		curl_easy_cleanup(curl);
 		if (!retry || attempt + 1 == max_attempts)
 			break;
@@ -2198,7 +2224,7 @@ static int otel_s3_emit(void *state, const struct map_view *v)
 	ret = s3_put(st, v, &snapshot, url, &already_present);
 	if (ret)
 		goto out;
-	fprintf(stderr, "otel.s3: %s %s (%llu bytes)\n",
+	pr_info("otel.s3: %s %s (%llu bytes)",
 		already_present ? "found" : "uploaded", uri,
 		snapshot.object_bytes);
 	ret = build_s3_reference(v, &snapshot, uri, &payload, &payload_len);

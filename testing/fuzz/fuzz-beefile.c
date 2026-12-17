@@ -19,6 +19,9 @@
 #include "tools/shirudo-build/vmlinux.h"
 
 /* What bpm build does with a parsed Beefile is out of reach from here. */
+const char *build_cmd = "bpm build";
+bool build_cmd_reports;
+
 int build_bpm_push(int argc, const char **argv)
 {
 	return -ENOSYS;
@@ -39,8 +42,7 @@ void build_set_uprobe_root(const char *root)
 }
 
 int build_compile(const char *source, const char *output,
-		  const char *vmlinux_h, const char *extra_cflags,
-		  const char *shirudo_bpf_incdir)
+		  const char *vmlinux_h, const char *extra_cflags)
 {
 	return -ENOSYS;
 }
@@ -53,7 +55,7 @@ const char *build_locate_vmlinux(const char *override)
 int build_package_load(const char *bpf_o, const char *src_path,
 		       const char *out_upatch, const char *upatch_name,
 		       const struct upatch_policy_label_entry *policies,
-		       __u32 nr_policies,
+		       __u32 nr_policies, struct uprobe_source *uprobe_src,
 		       const char *pkey_path, const char *cert_path)
 {
 	return -ENOSYS;

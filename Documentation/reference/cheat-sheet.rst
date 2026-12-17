@@ -63,6 +63,14 @@ Choose the output and the name, and keep the compiled object, with
 
    operator$ shirudo build fix.bpf.c -o fix.upatch --name fix --keys-dir ~/shirudo-keys --vmlinux <vmlinux-h> --emit-artifacts
 
+Read the binary a uprobe probes from a copy of the target's root, or
+take one file for one path, with :doc:`cli/build`:
+
+.. code-block:: console
+
+   operator$ shirudo build probe.bpf.c --keys-dir ~/shirudo-keys --vmlinux <vmlinux-h> --sysroot <target-root>
+   operator$ shirudo build probe.bpf.c --keys-dir ~/shirudo-keys --vmlinux <vmlinux-h> --uprobe-file /usr/lib/x86_64-linux-gnu/libssl.so.3=<libssl.so.3>
+
 Describe an artifact offline with :doc:`cli/upatch-info`:
 
 .. code-block:: console
@@ -215,6 +223,13 @@ update <cli/bpm>`. ``watch`` names the Beefile input ``watch.list``:
 
    operator$ shirudo bpm config update --base-package ./kernel-obs-1.0.0.bee --version 1.0.1 --rodata-input watch=./watch.list --keys-dir ~/shirudo-keys
 
+Publish a signed tree that holds no operation yet with :doc:`bpm tree
+create <cli/bpm>`:
+
+.. code-block:: console
+
+   operator$ shirudo bpm tree create oci://quay.io/example/tree --tree-id <tree-id> --keys-dir ~/shirudo-keys
+
 Append a package's tree entries to the signed tree with :doc:`bpm tree
 append <cli/bpm>`. ``<package>`` is a built package whose Beefile has
 ``[upatches.tree]`` entries:
@@ -363,7 +378,7 @@ Cancel that selection before reboot:
    target# shirudo image stage --cancel
 
 Show the config activation with :doc:`image status <cli/image>`. It exits
-with 1 while the activation is pending:
+with 1 when the activation disagrees with its records:
 
 .. code-block:: console
 
@@ -391,13 +406,13 @@ Look at a serializer-backed map without draining it with
 
 .. code-block:: console
 
-   target# shirudo upatch map kernel-obs exec --json --peek
+   target# shirudo upatch map kernel-obs exec --json
 
 Send one map to a collector with :doc:`cli/upatch-map`:
 
 .. code-block:: console
 
-   target# shirudo upatch map kernel-obs exec --otel --otel-endpoint=https://collector.example:4318 --tenant-id=fleet-eu-1
+   target# shirudo upatch map kernel-obs exec --otel
 
 Export every map to the configured destinations, as
 ``shirudo-map-export.timer`` does, with :doc:`cli/upatch-map`:

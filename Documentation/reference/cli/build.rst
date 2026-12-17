@@ -8,42 +8,39 @@
 shirudo build
 =============
 
-Compile and sign a BPF program, or sign a Java agent ``.jar``, into a
-``.upatch`` artifact, or sign an unload directive for a loaded upatch.
+Write a ``.upatch`` containing a SignedBPF loader, a signed Java agent
+``.jar``, an unsigned BPF object, or a signed unload directive.
 
 Runs on: operator host, without the image gate. Requires: the
-``shirudo-build`` helper, the signing key and certificate, and for a
-``.bpf.c`` input clang 23 and a ``vmlinux.h``. Changes measured
-state: no.
+``shirudo-build`` helper, a key and certificate for signing, and clang
+23 and a ``vmlinux.h`` for a ``.bpf.c`` input. Changes measured state: no.
 
 Usage
 -----
 
 .. code-block:: none
 
-   shirudo build <input> [-o <output> | --output <output>] [--name <name>]
-                 [--type <type>]
-                 [--keys-dir <dir> | --keys-dir=<dir>]
-                 [--key <signing-key>] [--cert <certificate>]
-                 [--vmlinux <vmlinux-h>] [--extra-cflags <flags>]
-                 [--emit-artifacts] [--uprobe-root <dir>]
-   shirudo build --unload <name> [-o <output> | --output <output>]
-                 [--payload-sha256 <digest> [--java | --type <type>]]
-                 [--keys-dir <dir> | --keys-dir=<dir>]
-                 [--key <signing-key>] [--cert <certificate>]
+   shirudo build <input.bpf.c|.bpf.o|.jar|.py|.js|.zip|.tar> [-o <path>]
+                 [--name <upatch-name>] [--type <type>]
+                 [--keys-dir <dir>] [--key <signing_key.pem>] [--cert <cert.der>]
+                 [--vmlinux <vmlinux.h>] [--extra-cflags '<flags>']
+                 [--sysroot <dir>] [--uprobe-file <path>=<file>]...
+                 [--uprobe-root <dir>] [--emit-artifacts] [--bpf]
+   shirudo build --unload <upatch-name> [-o <path>]
+                 [--payload-sha256 <hex> [--java | --type <type>]]
+                 [--keys-dir <dir>] [--key <signing_key.pem>] [--cert <cert.der>]
    shirudo build --help
    shirudo-build --help
 
-Every option except ``--keys-dir`` takes its value as the next argument.
-The form ``--option=<value>`` is refused as an unknown option, except
+An option takes its value as the next argument or after ``=``, as in
 ``--keys-dir=<dir>``. ``-o`` and ``--output`` are the same option.
 Options and the input may come in any order.
 
 ``shirudo build`` executes the ``shirudo-build`` helper with the same
-arguments (see :doc:`shirudo` for how it finds the helper).
-``shirudo build --help`` prints a short summary and the helper path.
-``shirudo-build --help``, or ``--help`` after any other argument, prints
-the helper's full option list.
+arguments (see :doc:`shirudo` for how it finds the helper), ``--help``
+included, which prints the helper's options. Where shirudo finds no
+helper, ``shirudo build --help`` prints the usage and the places it
+looked.
 
 Description
 -----------
@@ -51,8 +48,9 @@ Description
 Building a upatch
 ~~~~~~~~~~~~~~~~~
 
-#. The helper resolves the signing key and the certificate: ``--key`` and
-   ``--cert``, else ``signing_key.pem`` and ``cert.der`` in the keys
+#. For signed artifacts, the helper resolves the signing key and
+   certificate from ``--key`` and ``--cert``, else ``signing_key.pem`` and
+   ``cert.der`` in the keys
    directory, which is ``--keys-dir``, else ``$SHIRUDO_KEYS_DIR``, else
    ``/var/lib/shirudo/keys``. The key must be a regular file with mode
    0600 and the certificate readable.
@@ -70,11 +68,20 @@ Building a upatch
    -Wno-missing-declarations -Wno-unused-parameter
    -D__TARGET_ARCH_<arch>`` with the
    ``vmlinux.h`` directory, the libbpf headers and the shirudo BPF
-   headers on the include path, plus ``--extra-cflags``. ``<arch>`` is
-   libbpf's name of the architecture the helper runs on, ``x86``,
-   ``arm64`` or ``riscv``: ``bpf_tracing.h`` reads the registers of a
-   ``kprobe`` or ``uprobe`` by it, and a source picks system call numbers
-   by it. ``-mcpu=v4``
+   headers on the include path, then ``-idirafter
+   /usr/include/<machine>-linux-gnu`` where the host that built the helper
+   has that multiarch directory, as Debian does, for the
+   ``<asm/errno.h>`` that libbpf's ``usdt.bpf.h`` reaches, plus
+   ``--extra-cflags``. ``<arch>`` is libbpf's name of the architecture
+   the helper runs on, ``x86``, ``arm64`` or ``riscv``: ``bpf_tracing.h``
+   reads the registers of a ``kprobe`` or ``uprobe`` by it, and a source
+   picks system call numbers by it. It takes the libbpf and shirudo
+   headers from the shirudo checkout that holds the input, or else the
+   current directory: the nearest directory up with ``vendor/libbpf/``
+   and ``bpf/lib/``. Outside a checkout it takes them from the installed
+   ``/usr/share/shirudo/bpf/include``, and without either it fails
+   rather than let clang find another libbpf in
+   ``/usr/include``. ``-mcpu=v4``
    selects BPF instruction set v4, the newest clang knows and one every
    target kernel runs. ``-fno-jump-tables`` keeps a ``switch`` in
    branches, where clang would otherwise read its results from a table in
@@ -100,15 +107,47 @@ Building a upatch
    a cut name, and two that start alike would share one pin.
 #. It names the upatch: ``--name``, else the input file name without
    ``.bpf.c``, ``.bpf.o``, ``.o``, ``.jar``, ``.py``, ``.js``, ``.zip``
-   or ``.tar``.
-#. It generates the loader for the object, signs it with the key and
-   writes the artifact. The detached CMS signature covers the loader
+#. For SignedBPF, it generates the loader for the object, signs it with
+   the key and writes the artifact. The detached CMS signature covers the loader
    instructions and the loader's data, which hold the payload and the
    signed sections: the name, the attach metadata and any decoders (see
    :doc:`/reference/formats/upatch-format`).
 
-The helper prints ``wrote <output> (insns=<n> sig=<n> data=<n>
-sections=<n> maps=<n> progs=<n> decoders=<n> name=<name>)``.
+The helper prints ``build: wrote <output>, upatch <name>, <n> programs,
+<n> maps, <n> decoders, <n> loader instructions``, with ``unload
+directive of <name>`` for an unload directive. ``bpm build`` prints no
+such line for the artifacts it stages, and names the package it wrote.
+
+With ``--bpf``, the helper writes the ELF object directly into the
+container after its header. For example, to wrap a precompiled object:
+
+.. code-block:: sh
+
+   shirudo build --bpf basic.bpf.o -o basic.upatch
+
+Reading the binary of a uprobe
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``uprobe`` or ``uprobe.multi`` section names the binary it probes by
+its path on the target. The helper reads a binary for that path, finds
+the function or the glob in it and signs the file offsets with the
+binary's GNU build ID (:doc:`/upatches/write/attach-kinds`). For each
+path it reads:
+
+#. the ``<file>`` of a ``--uprobe-file <path>=<file>`` whose ``<path>``
+   is the path as the section spells it;
+#. else, with ``--sysroot <dir>``, the path inside ``<dir>``, a copy of
+   the target's root. A symbolic link there resolves inside ``<dir>``,
+   an absolute one too, and ``..`` does not lead out of it;
+#. else the path on the host the helper runs on.
+
+From a ``--uprobe-file`` or the sysroot, it prints ``uprobe target
+<path>: reading <file>`` for each section. The upatch keeps ``<path>``,
+which the target opens at the load. A target whose binary there has
+another build ID refuses the load with ``binary_mismatch``, so a build
+for a library the build host does not run needs one of the two options
+and a copy of that library. The helper refuses a ``--uprobe-file`` that
+no section of the upatch reads, before it writes the artifact.
 
 Building a Java upatch
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -177,21 +216,21 @@ Other helper commands
 ~~~~~~~~~~~~~~~~~~~~~
 
 The helper also serves ``keys vouch``, ``image build``, ``image verify``
-and the operator ``bpm`` commands, and two commands that only scripts and
-tooling call:
+and the operator ``bpm`` commands, and two commands that only scripts
+and tooling call:
 
 .. code-block:: none
 
+   shirudo-build keys check <cert.der>...
    shirudo-build image sign-root <root-hash-file> -o <signature>
-                 [--keys-dir <dir>] [--key <signing-key>] [--cert <certificate>]
-   shirudo-build upatch rewrite-rodata <original> <modified> -o <output>
-                 --data-range <offset>:<length> [--data-range ...]
-                 [--keys-dir <dir>] [--key <signing-key>] [--cert <certificate>]
+                 [--keys-dir <dir>] [--key <signing_key.pem>] [--cert <cert.der>]
 
-``image sign-root`` signs the 64 lowercase hexadecimal characters of a
-dm-verity root hash. ``shirudo-gen-verity`` calls it. ``upatch
-rewrite-rodata`` re-signs an artifact whose ``.rodata`` changed inside the
-given ranges.
+``keys check`` exits 0 when every DER certificate named holds an
+ML-DSA-87 key and 1 otherwise, after a line for each that does not or
+cannot be read. ``shirudo-gen-image`` and ``shirudo-gen-runtime`` call
+it for the certificates of an image. ``image sign-root`` signs the 64
+lowercase hexadecimal characters of a dm-verity root hash.
+``shirudo-gen-verity`` calls it.
 
 Options
 -------
@@ -235,6 +274,17 @@ Options
        ``-mcpu`` among them replaces ``-mcpu=v4``. A
        ``-D__TARGET_ARCH_<arch>`` among them takes the place of the
        built-in one, to build for another architecture.
+   * - ``--sysroot``
+     - ``<dir>``
+     - the host's root
+     - A copy of the target's root, where the helper reads the binary of
+       each uprobe section. Only with a ``.bpf.c`` or ``.bpf.o`` input.
+   * - ``--uprobe-file``
+     - ``<path>=<file>``, repeatable, once per ``<path>``
+     - none
+     - The file to read for the uprobe binary ``<path>``, over
+       ``--sysroot``. ``<path>`` is absolute and ends at the first ``=``.
+       At most 64. Only with a ``.bpf.c`` or ``.bpf.o`` input.
    * - ``--emit-artifacts``
      - none
      - off
@@ -244,8 +294,9 @@ Options
      - ``<dir>``, absolute
      - none
      - Read the binary of each uprobe and uretprobe section at
-       ``<dir><path>`` instead of at ``<path>``: a copy of the target's
-       file tree, such as the files of a distribution package. The signed
+       ``<dir><path>`` instead of at ``<path>``, as ``--sysroot <dir>``
+       does: a copy of the target's file tree, such as the files of a
+       distribution package. The signed
        metadata keeps ``<path>`` and the build ID of the file read, and
        binds each such section to the size and SHA-256 of that file, at
        most 256 MiB: on a target the program attaches to every file with
@@ -255,6 +306,14 @@ Options
        symbolic link at ``<path>``, so the build refuses a ``<path>``
        that passes one in ``<dir>`` and names the real path it leads to,
        an absolute link taken as relative to ``<dir>``.
+   * - ``--bpf``
+     - none
+     - off
+     - Embed the compiled ``.bpf.c`` or the supplied ``.bpf.o`` as an
+       unsigned ELF object in a ``.upatch``. This mode signs nothing and
+       takes none of ``--keys-dir``, ``--key``, ``--cert``,
+       ``--sysroot``, ``--uprobe-file`` and ``--uprobe-root``. See
+       :doc:`/reference/formats/upatch-format`.
    * - ``--unload``
      - ``<name>``
      - none
@@ -293,24 +352,36 @@ Exit status
    * - 1
      - The key or certificate is unusable, ``vmlinux.h`` or clang is
        missing, compilation failed, a ``.jar`` input is no zip archive,
-       or packaging and signing failed.
+       the ``--sysroot`` is no directory, a ``--uprobe-file`` names no
+       regular file or a path no uprobe section probes, the binary of a
+       uprobe cannot be read, the ``--bpf`` input does not produce a
+       relocatable BPF ELF object, or packaging or signing failed.
    * - 2
      - A usage error: an unknown option or one given twice, a value
-       missing or empty, a second input, no input, an input together
-       with ``--unload``, ``--java`` without ``--unload`` and
+       missing or empty, a second input, an input that is not
+       ``.bpf.c``, ``.bpf.o``, ``.o``, ``.jar``, ``.py``, ``.js``,
+       ``.zip`` or ``.tar``, no input, an input together with
+       ``--unload``, ``--java`` without ``--unload`` and
        ``--payload-sha256``, a ``--type`` that is no runtime type, a
-       ``.zip`` or ``.tar`` without ``--type``, or a ``--payload-sha256``
-       that is not 64
-       hexadecimal characters. Also a usage error of ``image sign-root`` or ``upatch
-       rewrite-rodata``.
+       ``.zip`` or ``.tar`` without ``--type``, a ``--payload-sha256``
+       that is not 64 hexadecimal characters, a ``--uprobe-file`` that is
+       not ``<path>=<file>`` with an absolute ``<path>``, or names a
+       ``<path>`` twice or a 65th one, or ``--sysroot`` or
+       ``--uprobe-file`` with ``--unload`` or a ``.jar`` or runtime patch
+       input. The ``--bpf`` option refuses ``.jar`` and runtime patch
+       input, ``--unload``, ``--keys-dir``, ``--key``, ``--cert``,
+       ``--sysroot``, ``--uprobe-file`` and ``--uprobe-root``. Also a
+       usage error of ``image sign-root`` or ``upatch rewrite-rodata``.
    * - 127
      - ``shirudo`` cannot execute the helper.
 
 Files and environment
 ---------------------
 
-- Reads the key and certificate, ``vmlinux.h``, and for ``--unload``
-  without a digest ``/var/lib/shirudo/upatches/<name>.upatch``
+- Reads the key and certificate for signing, ``vmlinux.h``, the binary
+  of each uprobe section (see `Reading the binary of a uprobe`_), and for
+  ``--unload`` without a digest
+  ``/var/lib/shirudo/upatches/<name>.upatch``
 - Writes the output, and ``/tmp/shirudo-build-*.bpf.o`` while it compiles
 - ``SHIRUDO_KEYS_DIR``: the default keys directory
 - ``SHIRUDO_BUILD``: the helper ``shirudo`` executes
@@ -323,14 +394,14 @@ Build and sign a upatch for the kernel whose ``vmlinux.h`` you name:
 .. code-block:: console
 
    operator$ shirudo build basic.bpf.c --keys-dir <keys-dir> --vmlinux <vmlinux-h> -o basic.upatch
-   wrote basic.upatch (insns=992 sig=4853 data=2456 sections=2 maps=0 progs=1 decoders=0 name=basic)
+   build: wrote basic.upatch, upatch basic, 1 program, 0 maps, 0 decoders, 992 loader instructions
 
 Sign the directive that unloads it, bound to its payload digest:
 
 .. code-block:: console
 
    operator$ shirudo build --unload basic --payload-sha256 <payload-sha256> --keys-dir <keys-dir> -o basic.unload.upatch
-   wrote basic.unload.upatch (insns=1320 sig=4853 data=2808 sections=2 maps=1 progs=1 decoders=0 name=basic UNLOAD)
+   build: wrote basic.unload.upatch, unload directive of basic, 1 program, 1 map, 0 decoders, 1320 loader instructions
 
 ``<keys-dir>`` holds the key pair, ``<vmlinux-h>`` is the target kernel's
 ``vmlinux.h`` and ``<payload-sha256>`` is the ``payload_sha256`` that

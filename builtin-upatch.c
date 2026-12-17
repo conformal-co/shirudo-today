@@ -43,6 +43,7 @@
 #include "util/chain.h"
 #include "util/config.h"
 #include "util/crypto.h"
+#include "util/elf_target.h"
 #include "util/eventlog.h"
 #include "util/format.h"
 #include "util/help.h"
@@ -65,6 +66,7 @@
 #include "util/timefmt.h"
 #include "util/upatch.h"
 #include "util/upatch_decode.h"
+#include "util/upatch_files.h"
 #include "util/upatch_maps.h"
 #include "util/upatch_maps_otel.h"
 #include "util/upatch_pins.h"
@@ -72,6 +74,7 @@
 #include "util/upatch_verify.h"
 #include "util/uprobe_target.h"
 #include "util/upatch_table.h"
+#include "util/upatch_usdt.h"
 #include "util/version.h"
 #include "util/xdp.h"
 
@@ -186,11 +189,6 @@ static const char *cat_from_attach_err(int err)
 	}
 }
 
-static const char *flag_str(const struct upatch *u)
-{
-	return upatch_is_unload(u) ? "UNLOAD-directive" : "LOAD";
-}
-
 static const char *decoder_language_str(__u32 language)
 {
 	return language == UPATCH_DECODER_LANG_LUA ? "lua" : "unknown";
@@ -223,7 +221,7 @@ enum upatch_info_opt {
 
 static const struct opt_spec upatch_info_opts[] = {
 	[UPATCH_INFO_JSON] = { "--json", 0, 0, NULL,
-		"print one JSON object" },
+		"print one JSON document" },
 };
 
 static const struct help_section upatch_info_sections[] = {
@@ -236,7 +234,7 @@ enum upatch_list_opt {
 
 static const struct opt_spec upatch_list_opts[] = {
 	[UPATCH_LIST_JSON] = { "--json", 0, 0, NULL,
-		"print one JSON object" },
+		"print one JSON document" },
 };
 
 static const struct help_section upatch_list_sections[] = {
@@ -246,22 +244,16 @@ static const struct help_section upatch_list_sections[] = {
 enum upatch_op_opt {
 	UPATCH_OP_EXPECT_CHAIN,
 	UPATCH_OP_EXPECT_VERSION_ID,
-	UPATCH_OP_NO_PRECHECK,
-	UPATCH_OP_NO_VERSION_CHECK,
 	UPATCH_OP_REPORT,
 };
 
 static const struct opt_spec upatch_op_opts[] = {
-	[UPATCH_OP_EXPECT_CHAIN] = { "--expect-chain", 0, 0, "<hex>",
-		"refuse unless the register holds this value before" },
-	[UPATCH_OP_EXPECT_VERSION_ID] = { "--expect-version-id", 0, 0, "<hex>",
-		"refuse unless this binary's SHIRUDO_VERSION_ID is this" },
-	[UPATCH_OP_NO_PRECHECK] = { "--no-precheck", 0, 0, NULL,
-		"skip the pre-flight checks, --expect-chain included" },
-	[UPATCH_OP_NO_VERSION_CHECK] = { "--no-version-check", 0, 0, NULL,
-		"skip the --expect-version-id comparison" },
+	[UPATCH_OP_EXPECT_CHAIN] = { "--expect-chain", 0, 0, "<register>",
+		"refuse unless the register holds this" },
+	[UPATCH_OP_EXPECT_VERSION_ID] = { "--expect-version-id", 0, 0,
+		"<version-id>", "refuse unless SHIRUDO_VERSION_ID is this" },
 	[UPATCH_OP_REPORT] = { "--report", 0, 0, "<path>",
-		"write the JSON report there, - for standard output" },
+		"write the JSON report; - for standard output" },
 };
 
 static const struct help_section upatch_op_sections[] = {
@@ -269,66 +261,63 @@ static const struct help_section upatch_op_sections[] = {
 };
 
 static const struct help upatch_info_help = {
-	.usage   = "shirudo upatch info [--json] <file.upatch>",
-	.summary = "Describe a .upatch file: header, signature, payload "
-		   "digest,\nattach metadata and signed decoders. Offline: "
-		   "no kernel state\nread, runs on any host. For the program as "
-		   "actually loaded\n(authoritative, via kernel BTF line_info) "
-		   "use `shirudo upatch get`.",
+	.usage   = "shirudo upatch info [--json] <file>",
+	.summary = "Describe a .upatch file: its header, signature, payload "
+		   "digest, attach\nmetadata and signed decoders. Reads only "
+		   "the file, on any host;\n`shirudo upatch get` describes a "
+		   "upatch as the target kernel has it.",
 	.footer  =
 "Examples:\n"
-"  shirudo upatch info cve-2026-31431.upatch\n"
-"  shirudo upatch info --json /var/lib/shirudo/upatches/foo.upatch",
+"  shirudo upatch info cve-2026-31431-af-alg-block.upatch\n"
+"  shirudo upatch info --json /var/lib/shirudo/upatches/kernel-obs.upatch",
 	.sections   = upatch_info_sections,
 	.n_sections = ARRAY_SIZE(upatch_info_sections),
 };
 
 static const struct help upatch_list_help = {
 	.usage   = "shirudo upatch list [--json]",
-	.summary = "List the upatches archived under /var/lib/shirudo/upatches,\n"
-		   "which init restores at boot, with whether each is loaded now,\n"
-		   "and any upatch loaded without an archive.",
+	.summary = "List the upatches archived under /var/lib/shirudo/upatches, "
+		   "which init\nrestores at boot, with whether each is loaded "
+		   "now, and any upatch\nloaded without an archive (target).",
 	.footer  =
 "Examples:\n"
 "  shirudo upatch list\n"
-"  shirudo upatch list --json | jq",
+"  shirudo upatch list --json",
 	.sections   = upatch_list_sections,
 	.n_sections = ARRAY_SIZE(upatch_list_sections),
 };
 
 static const struct help upatch_load_help = {
-	.usage   = "shirudo upatch load [--expect-chain=<hex>] "
-		   "[--expect-version-id=<hex>]\n"
-		   "                       [--no-precheck] [--no-version-check] "
-		   "[--report=<path>]\n"
-		   "                       <file.upatch>",
-	.summary = "Load a signed LOAD .upatch into the target kernel: verify "
-		   "the\nsignature, run the loader, pin the resulting link, "
-		   "and extend this\nboot's TPM measurement register. "
-		   "Target-only.",
+	.usage   = "shirudo upatch load [--expect-chain <register>]\n"
+		   "                           [--expect-version-id <version-id>]\n"
+		   "                           [--report <path>] <file>",
+	.summary = "Load a signed .upatch into the kernel: verify its "
+		   "signature, run its\nloader, pin what it attached and "
+		   "extend this boot's TPM measurement\nregister (target).",
 	.footer  =
 "Examples:\n"
-"  shirudo upatch load cve-2026-31431.upatch\n"
-"  shirudo upatch load --expect-chain=$(...) foo.upatch\n"
-"  shirudo upatch load --report=- foo.upatch | jq",
+"  shirudo upatch load cve-2026-31431-af-alg-block.upatch\n"
+"  shirudo upatch load --expect-chain \\\n"
+"    c50b22ac27c5bb6a90ee5ff9b440fbbd5bb60b84a2aa7b395daec3f330886fcd \\\n"
+"    cve-2026-31431-af-alg-block.upatch\n"
+"  shirudo upatch load --report - cve-2026-31431-af-alg-block.upatch",
 	.sections   = upatch_op_sections,
 	.n_sections = ARRAY_SIZE(upatch_op_sections),
 };
 
 static const struct help upatch_unload_help = {
-	.usage   = "shirudo upatch unload [--expect-chain=<hex>] "
-		   "[--expect-version-id=<hex>]\n"
-		   "                       [--no-precheck] [--no-version-check] "
-		   "[--report=<path>]\n"
-		   "                       <unload-directive.upatch>",
-	.summary = "Apply a signed UNLOAD directive: detach the named upatch,\n"
-		   "remove its pin, and extend the TPM measurement register "
-		   "(unloads\nmove the register forward, never roll it back). "
-		   "Target-only.",
+	.usage   = "shirudo upatch unload [--expect-chain <register>]\n"
+		   "                             [--expect-version-id <version-id>]\n"
+		   "                             [--report <path>] <directive>",
+	.summary = "Apply a signed unload directive: detach the upatch it "
+		   "names, remove its\npins and archive, and extend this "
+		   "boot's TPM measurement register, which\nan unload moves "
+		   "forward like a load (target).",
 	.footer  =
 "Examples:\n"
-"  shirudo upatch unload cve-2026-31431.unload.upatch\n"
-"  shirudo upatch unload --report=- foo.unload.upatch | jq",
+"  shirudo upatch unload cve-2026-31431-af-alg-block.unload.upatch\n"
+"  shirudo upatch unload --report - \\\n"
+"    cve-2026-31431-af-alg-block.unload.upatch",
 	.sections   = upatch_op_sections,
 	.n_sections = ARRAY_SIZE(upatch_op_sections),
 };
@@ -338,35 +327,23 @@ enum upatch_map_opt {
 	UPATCH_MAP_JSON,
 	UPATCH_MAP_SHOW_FULL,
 	UPATCH_MAP_PEEK,
+	UPATCH_MAP_RAW,
 	UPATCH_MAP_OTEL,
-	UPATCH_MAP_OTEL_ENDPOINT,
-	UPATCH_MAP_TENANT_ID,
-	UPATCH_MAP_OTEL_INSECURE,
-	UPATCH_MAP_OTEL_RETRIES,
-	UPATCH_MAP_S3_URI,
 };
 
 static const struct opt_spec upatch_map_opts[] = {
 	[UPATCH_MAP_ALL] = { "--all", 0, 0, NULL,
-		"export every map from every loaded upatch" },
+		"show or export every map of every loaded upatch" },
 	[UPATCH_MAP_JSON] = { "--json", 0, OPT_OPTIONAL, "<path>",
-		"print JSON or append it to path" },
+		"print one JSON document per map, or append to <path>" },
 	[UPATCH_MAP_SHOW_FULL] = { "--show-full", 0, 0, NULL,
-		"lift the per-map 256-entry truncation cap" },
+		"show every entry of a map, not the first 256" },
 	[UPATCH_MAP_PEEK] = { "--peek", 0, 0, NULL,
-		"read serializer-backed maps without draining them" },
+		"export serializer-backed maps without draining them" },
+	[UPATCH_MAP_RAW] = { "--raw", 0, 0, NULL,
+		"show the map as read, not what its decoder returns" },
 	[UPATCH_MAP_OTEL] = { "--otel", 0, 0, NULL,
-		"export maps through signed decoders or automatic classification" },
-	[UPATCH_MAP_OTEL_ENDPOINT] = { "--otel-endpoint", 0, 0, "<url>",
-		"OTLP base URL (signal path is appended)" },
-	[UPATCH_MAP_TENANT_ID] = { "--tenant-id", 0, 0, "<id>",
-		"add X-Tenant-ID to OTLP requests" },
-	[UPATCH_MAP_OTEL_INSECURE] = { "--otel-insecure", 0, 0, NULL,
-		"allow cleartext remote OTLP or disable HTTPS verification" },
-	[UPATCH_MAP_OTEL_RETRIES] = { "--otel-retries", 0, 0, "<0-10>",
-		"OTLP retries after the first attempt (default: 3)" },
-	[UPATCH_MAP_S3_URI] = { "--s3-uri", 0, 0, "<uri>",
-		"S3 overflow destination for OTLP payloads" },
+		"send the maps to the OTLP collector map_export names" },
 };
 
 static const struct help_section upatch_map_sections[] = {
@@ -374,49 +351,45 @@ static const struct help_section upatch_map_sections[] = {
 };
 
 static const struct help upatch_map_help = {
-	.usage      = "shirudo upatch map [--all] [<upatch>] [<map>] "
-		      "[--json[=<path>]] [--show-full] [--peek]\n"
-		      "                          [--otel] "
-		      "[--otel-endpoint=<url>]\n"
-		      "                          [--otel-insecure] "
-		      "[--otel-retries=<0-10>] [--s3-uri=<uri>]",
-	.summary    = "Read the contents of a pinned upatch map from the\n"
-		      "target kernel. With no positional args, list every "
-		      "pinned\nmap across every loaded upatch. With "
-		      "<upatch>, list maps\nfor that upatch only. With "
-		      "<upatch> <map>, dump the map's\ncontents, BTF "
-		      "type-aware where the build embedded `-g`. If the "
-		      "upatch\npins a serializer for the map, run it and "
-		      "print the serialized\npages. With --all, export detailed "
-		      "contents for every loaded map\nusing command-line or "
-		      "map_export.* configuration.",
+	.usage      = "shirudo upatch map [--all] [--json[=<path>]] "
+		      "[--show-full] [--peek]\n"
+		      "                          [--raw] [--otel] "
+		      "[<upatch> [<map>]]",
+	.summary    = "Read the pinned maps of loaded upatches. With no "
+		      "arguments, list every\npinned map; with <upatch>, the "
+		      "maps of that upatch. With <upatch> <map>,\nshow what "
+		      "the map's signed decoder returns, or the map as read "
+		      "when it\nhas none: its entries typed from BTF where the "
+		      "build kept it, or the\npages its serializer returns. "
+		      "With --all, show or export every loaded\nmap as the "
+		      "command line and the map_export settings say (target).",
 	.sections   = upatch_map_sections,
 	.n_sections = ARRAY_SIZE(upatch_map_sections),
 	.footer     =
 "Examples:\n"
 "  shirudo upatch map\n"
-"  shirudo upatch map --all\n"
+"  shirudo upatch map kernel-obs\n"
+"  shirudo upatch map kernel-obs exec\n"
 "  shirudo upatch map kernel-obs exec --json\n"
-"  shirudo upatch map cve-2026-31431-counter\n"
-"  shirudo upatch map cve-2026-31431-counter blocked_af_alg\n"
-"  shirudo upatch map cve-2026-31431-counter blocked_af_alg \\\n"
-"    --json=/var/log/shirudo/maps.ndjson\n"
-"  shirudo upatch map cve-2026-31431-counter blocked_af_alg --otel\n"
-"  shirudo upatch map foo values --otel \\\n"
-"    --otel-endpoint=https://collector:4318\n"
-"  shirudo upatch map cve-2026-31431-counter big_hash --show-full",
+"  shirudo upatch map cve-2026-63984-rpl-detector hits --raw --show-full\n"
+"  shirudo upatch map kernel-obs exec --json=/var/log/shirudo/maps.ndjson\n"
+"  shirudo upatch map kernel-obs exec --otel\n"
+"  shirudo upatch map --all",
 };
 
 enum upatch_get_opt {
 	UPATCH_GET_JSON,
 	UPATCH_GET_SHOW_FULL,
+	UPATCH_GET_SOURCE,
 };
 
 static const struct opt_spec upatch_get_opts[] = {
 	[UPATCH_GET_JSON] = { "--json", 0, 0, NULL,
-		"machine-readable JSON output" },
+		"print one JSON document" },
 	[UPATCH_GET_SHOW_FULL] = { "--show-full", 0, 0, NULL,
-		"lift the per-map 256-entry truncation cap" },
+		"read every entry of a map, not the first 256" },
+	[UPATCH_GET_SOURCE] = { "--source", 0, 0, NULL,
+		"print the source lines the kernel holds" },
 };
 
 static const struct help_section upatch_get_sections[] = {
@@ -424,20 +397,20 @@ static const struct help_section upatch_get_sections[] = {
 };
 
 static const struct help upatch_get_help = {
-	.usage   = "shirudo upatch get <name> [--json] [--show-full]",
-	.summary = "Describe a loaded upatch from the target kernel:\n"
-		   "  - the SEC()-style attach hook (e.g. fexit/tcp_v4_connect),\n"
-		   "  - the prog source via BTF line_info installed by the\n"
-		   "    signed loader (authoritative, but sparse),\n"
-		   "  - every pinned map: BTF key/value type definitions plus\n"
-		   "    the live key/value contents.\n"
-		   "Read-only; uses only LSM-allowed bpf() ops, xattr and stat.",
+	.usage   = "shirudo upatch get <name> [--json] [--show-full] [--source]",
+	.summary = "Describe a loaded upatch as the kernel has it: when it "
+		   "was loaded, its\npayload, its programs with where they "
+		   "attach and the runs the kernel\nskipped, and its maps "
+		   "with their entries. --source adds the source lines\nits "
+		   "BTF line_info keeps, which --json always has. Reads only, "
+		   "and drains\nno serializer (target).",
 	.sections   = upatch_get_sections,
 	.n_sections = ARRAY_SIZE(upatch_get_sections),
 	.footer  =
 "Examples:\n"
-"  shirudo upatch get cve-2026-31431\n"
-"  shirudo upatch get cve-2026-31431 --json | jq",
+"  shirudo upatch get kernel-obs\n"
+"  shirudo upatch get cve-2026-63984-rpl-detector --source\n"
+"  shirudo upatch get cve-2026-63984-rpl-detector --json",
 };
 
 /*
@@ -450,13 +423,44 @@ static char *printable(char *s)
 	return s;
 }
 
+static void print_decoders(const struct upatch *u)
+{
+	struct upatch_decoder_view d;
+	__u32 j, n = 0;
+
+	for (j = 0; j < u->nr_decoders; j++)
+		n += !upatch_decoder_view(u, j, &d);
+	printf("\nDecoders (%u):\n", n);
+	if (!n)
+		printf("  none\n");
+	for (j = 0, n = 0; j < u->nr_decoders; j++) {
+		if (upatch_decoder_view(u, j, &d))
+			continue;
+		if (n++)
+			printf("\n");
+		printf("  %-22s %s\n", "upatch:",
+		       d.upatch[0] ? printable(d.upatch) : "none");
+		printf("  %-22s %s\n", "Map:", printable(d.map));
+		printf("  %-22s %s\n", "Language:",
+		       decoder_language_str(d.language));
+		printf("  %-22s %u\n", "API version:", d.api_version);
+		printf("  %-22s %s\n", "Input format:",
+		       decoder_input_str(d.input_format));
+		printf("  %-22s %s\n", "Export signal:",
+		       decoder_signal_str(d.export_signal));
+		printf("  %-22s %s\n", "Source file:", printable(d.source_name));
+		printf("  %-22s %s\n", "Entrypoint:", printable(d.entrypoint));
+		printf("  %-22s %u bytes\n", "Source length:", d.source_len);
+	}
+}
+
 static int cmd_upatch_info(int argc, const char **argv)
 {
 	char name[UPATCH_NAME_MAX + 1];	/* not NUL-term on disk */
 	const __u8 *unload_payload;
 	char file[PATH_MAX];
 	struct upatch u;
-	const char *path = NULL;
+	const char *path = NULL, *jar_label;
 	struct opt_parser p;
 	int opt, err, ret = 1;
 	bool json = false;
@@ -484,11 +488,16 @@ static int cmd_upatch_info(int argc, const char **argv)
 		}
 	}
 	if (!path) {
-		opt_usage(&p, "takes <file.upatch>");
+		opt_usage(&p, "takes <file>");
 		return EXIT_USAGE;
 	}
 
 	err = upatch_open(path, &u);
+	if (err == -ENOEXEC) {
+		pr_err("upatch info: %s is an unsigned BPF object from `shirudo build --bpf`; upatch info reads only signed upatches",
+		       path);
+		return 1;
+	}
 	if (err != 0) {
 		pr_err("upatch info: %s: %s", path, strerror(-err));
 		return 1;
@@ -509,18 +518,20 @@ static int cmd_upatch_info(int argc, const char **argv)
 		json_kv_string_lossy(&e, "path", path);
 		json_kv_string_lossy(&e, "name", name);
 		json_kv_string(&e, "type",
-			       upatch_is_unload(&u) ? "unload"
-								    : "load");
+			       upatch_is_unload(&u) ? "unload" : "load");
 		json_kv_string(&e, "payload_type",
 			       upatch_type_str(&u));
-		json_kv_int(&e, "version", u.hdr.version);
+		json_kv_int(&e, "format_version", u.hdr.version);
 		json_kv_string(&e, "payload_sha256", payload_hex);
+		json_kv_int(&e, "file_size", (__s64)u.map_size);
+		json_kv_int(&e, "loader_insns_off", u.hdr.loader_insns_off);
 		json_kv_int(&e, "loader_insns_len",
 			    u.hdr.loader_insns_len);
-		json_kv_int(&e, "signature_len", u.hdr.signature_len);
+		json_kv_int(&e, "log_buffer_size", u.hdr.log_buf_sz);
+		json_kv_int(&e, "data_off", u.hdr.data_off);
 		json_kv_int(&e, "data_len", u.hdr.data_len);
-		json_kv_int(&e, "log_buf_sz", u.hdr.log_buf_sz);
-		json_kv_int(&e, "file_size", (__s64)u.map_size);
+		json_kv_int(&e, "signature_off", u.hdr.signature_off);
+		json_kv_int(&e, "signature_len", u.hdr.signature_len);
 		if (upatch_signed_name(&u)) {
 			memcpy(name, upatch_signed_name(&u), sizeof(u.hdr.name));
 			json_kv_string_lossy(&e, "signed_name", name);
@@ -549,7 +560,10 @@ static int cmd_upatch_info(int argc, const char **argv)
 				       decoder_input_str(d.input_format));
 			json_kv_string(&e, "export_signal",
 				       decoder_signal_str(d.export_signal));
-			json_kv_string_lossy(&e, "upatch", d.upatch);
+			if (d.upatch[0])
+				json_kv_string_lossy(&e, "upatch", d.upatch);
+			else
+				json_kv_null(&e, "upatch");
 			json_kv_string_lossy(&e, "map", d.map);
 			json_kv_string_lossy(&e, "source_file", d.source_name);
 			json_kv_string_lossy(&e, "entrypoint", d.entrypoint);
@@ -559,8 +573,8 @@ static int cmd_upatch_info(int argc, const char **argv)
 		json_arr_close(&e);
 		json_obj_close(&e);
 		if (e.err)
-			fprintf(stderr, "upatch info: json encode failed: %s\n",
-				strerror(-e.err));
+			pr_err("upatch info: cannot encode the JSON: %s",
+			       strerror(-e.err));
 		else
 			printf("%s\n", e.buf);
 		xfree(e.buf, e.cap);
@@ -570,25 +584,28 @@ static int cmd_upatch_info(int argc, const char **argv)
 
 	if (strscpy(file, path, sizeof(file)) < 0)
 		strscpy_literal(file, "?");
-	printf("File:                  %s\n", printable(file));
-	printf("Name:                  %s\n", printable(name));
-	printf("Type:                  %s\n", flag_str(&u));
-	printf("Payload type:          %s\n", upatch_type_str(&u));
-	printf("Version:               %u\n", u.hdr.version);
-	printf("Payload sha256:        ");
+	printf("%-22s %s\n", "Path:", printable(file));
+	printf("%-22s %s\n", "Name:", printable(name));
+	printf("%-22s %s\n", "Type:", upatch_is_unload(&u) ? "unload" : "load");
+	printf("%-22s %s\n", "Payload type:", upatch_type_str(&u));
+	printf("%-22s %u\n", "Format version:", u.hdr.version);
+	printf("%-22s ", "Payload sha256:");
 	print_sha256_hex(u.hdr.payload_sha256);
 	printf("\n");
-	printf("File size:             %zu bytes\n", u.map_size);
+	printf("%-22s %zu bytes\n", "File size:", u.map_size);
 
-	printf("\nLoader:\n");
-	printf("  %-22s off=%u len=%u\n", "Instructions:",
-	       u.hdr.loader_insns_off, u.hdr.loader_insns_len);
-	printf("  %-22s %u\n", "Log buffer size:", u.hdr.log_buf_sz);
-	if (u.hdr.data_len)
-		printf("  %-22s off=%u len=%u\n", "Data:",
-		       u.hdr.data_off, u.hdr.data_len);
-	else
-		printf("  %-22s (none)\n", "Data:");
+	/* A runtime upatch runs no loader; its payload is a signed section. */
+	if (!upatch_type_runtime(u.hdr.type)) {
+		printf("\nLoader:\n");
+		printf("  %-22s %u\n", "Instructions offset:",
+		       u.hdr.loader_insns_off);
+		printf("  %-22s %u bytes\n", "Instructions length:",
+		       u.hdr.loader_insns_len);
+		printf("  %-22s %u bytes\n", "Log buffer size:",
+		       u.hdr.log_buf_sz);
+		printf("  %-22s %u\n", "Data offset:", u.hdr.data_off);
+		printf("  %-22s %u bytes\n", "Data length:", u.hdr.data_len);
+	}
 
 	printf("\nSignature:\n");
 	printf("  %-22s %u\n", "Offset:", u.hdr.signature_off);
@@ -599,46 +616,28 @@ static int cmd_upatch_info(int argc, const char **argv)
 		memcpy(name, upatch_signed_name(&u), sizeof(u.hdr.name));
 		printf("  %-22s %s\n", "Name:", printable(name));
 	} else {
-		printf("  %-22s (none)\n", "Name:");
+		printf("  %-22s none\n", "Name:");
 	}
 	if (attach_len)
 		printf("  %-22s %u bytes\n", "Attach metadata:", attach_len);
 	else
-		printf("  %-22s (none)\n", "Attach metadata:");
+		printf("  %-22s none\n", "Attach metadata:");
+	jar_label = upatch_type_runtime(u.hdr.type) &&
+		    u.hdr.type != UPATCH_TYPE_JAVA ? "Runtime patch:" :
+		    "Java agent jar:";
 	if (jar_len)
-		printf("  %-22s %u bytes\n",
-		       u.hdr.type == UPATCH_TYPE_JAVA ? "Java agent jar:" :
-		       "Runtime patch:", jar_len);
+		printf("  %-22s %u bytes\n", jar_label, jar_len);
+	else
+		printf("  %-22s none\n", jar_label);
 	if (unload_payload) {
 		printf("  %-22s ", "Unload payload:");
 		print_sha256_hex(unload_payload);
 		printf("\n");
 	} else {
-		printf("  %-22s (none)\n", "Unload payload:");
+		printf("  %-22s none\n", "Unload payload:");
 	}
 
-	printf("\nDecoders:\n");
-	if (!upatch_has_decoders(&u)) {
-		printf("  (none)\n");
-	} else {
-		for (__u32 j = 0; j < u.nr_decoders; j++) {
-			struct upatch_decoder_view d;
-
-			if (upatch_decoder_view(&u, j, &d))
-				continue;
-			printf("  %-22s %s/%s\n", "Target:",
-			       printable(d.upatch), printable(d.map));
-			printf("    %-20s %s (api=%u)\n", "Language:",
-			       decoder_language_str(d.language), d.api_version);
-			printf("    %-20s %s\n", "Input:",
-			       decoder_input_str(d.input_format));
-			printf("    %-20s %s\n", "Export signal:",
-			       decoder_signal_str(d.export_signal));
-			printf("    %-20s %s:%s (%u bytes)\n", "Source:",
-			       printable(d.source_name),
-			       printable(d.entrypoint), d.source_len);
-		}
-	}
+	print_decoders(&u);
 	ret = 0;
 out:
 	upatch_close(&u);
@@ -650,52 +649,144 @@ static int is_not_dot(const struct dirent *e)
 	return strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
 }
 
-/* 1 when loaded, 0 when not, -errno when the pins cannot be read. */
-static int upatch_is_loaded(const char *name)
-{
-	char pin[PATH_MAX];
-	struct stat st;
-	int ret;
-
-	ret = upatch_loaded_pins(name);
-	if (ret)
-		return ret;
-	if (upatch_pin_path(pin, sizeof(pin), name, "test", NULL))
-		return 0;
-	return stat(pin, &st) == 0;
-}
-
+/* One upatch of the list; NULL or -1 where it cannot be read. */
 struct list_row {
-	char		name[NAME_MAX + 1];
-	const char	*loaded;
+	char		name[UPATCH_NAME_MAX + 1];
+	int		loaded;		/* 1, 0, or -errno */
+	bool		archived;
 	const char	*type;
 	const char	*kind;
-	char		payload[32];
+	char		payload[2 * 32 + 1];	/* "" when unknown */
+	int		err;		/* of reading the archive */
 };
 
-static struct list_row *list_row_new(struct list_row *rows, size_t *n_rows,
-				     const char *name)
+static void list_row_loaded(struct list_row *row, bool runtime)
 {
-	struct list_row *row = &rows[(*n_rows)++];
+	row->loaded = runtime ? runtime_agent_loaded(row->name) :
+			     upatch_pinned(row->name);
+	if (row->loaded < 0)
+		pr_err("upatch list: cannot read the pins of %s: %s",
+		       row->name, strerror(-row->loaded));
+}
 
+static int list_archived(const char *file, struct list_row *row)
+{
+	char path[PATH_MAX];
+	struct upatch u;
+	size_t len;
+	int ret;
+
+	if (strsprintf(path, sizeof(path), "%s/%s", UPATCHES_DIR, file) < 0)
+		return -ENAMETOOLONG;
+	row->archived = true;
+	ret = upatch_open(path, &u);
+	if (ret) {
+		/* The file is named after its upatch: <name>.upatch. */
+		len = strlen(file) - strlen(".upatch");
+		if (strscpy(row->name, file, min(len + 1, sizeof(row->name))) < 0)
+			strscpy_literal(row->name, "?");
+		row->err = ret;
+		pr_err("upatch list: cannot read %s: %s", path, strerror(-ret));
+		if (upatch_name_valid(row->name))
+			list_row_loaded(row, false);
+		else
+			row->loaded = -EINVAL;
+		return 0;
+	}
+	upatch_header_name(&u, row->name);
+	hex_encode(u.hdr.payload_sha256, 32, row->payload);
+	row->type = upatch_is_unload(&u) ? "unload" : "load";
+	row->kind = upatch_type_str(&u);
+	list_row_loaded(row, upatch_type_runtime(u.hdr.type));
+	upatch_close(&u);
+	return 0;
+}
+
+/* A pinned upatch is a BPF load; its digest is on the pin. */
+static void list_pinned(const char *name, struct list_row *row)
+{
 	if (strscpy(row->name, name, sizeof(row->name)) < 0)
 		strscpy_literal(row->name, "?");
-	return row;
+	row->loaded = 1;
+	row->type = "load";
+	row->kind = "bpf";
+	upatch_payload_sha256(name, row->payload, sizeof(row->payload));
 }
 
 static void list_rows_print(const struct list_row *rows, size_t n_rows)
 {
 	size_t width = NAME_COLUMN_MIN;
+	char payload[19];
 	size_t i;
 
+	printf("upatches (%zu):\n", n_rows);
+	if (!n_rows) {
+		printf("  none\n");
+		return;
+	}
 	for (i = 0; i < n_rows; i++)
 		width = max(width, strlen(rows[i].name));
-	printf("  %-*s  %-6s  %-6s  %-4s  %s\n", (int)width, "NAME", "LOADED",
-	       "TYPE", "KIND", "PAYLOAD");
-	for (i = 0; i < n_rows; i++)
-		printf("  %-*s  %-6s  %-6s  %-4s  %s\n", (int)width, rows[i].name,
-		       rows[i].loaded, rows[i].type, rows[i].kind,
-		       rows[i].payload);
+	printf("  %-*s  %-6s  %-8s  %-6s  %-4s  %s\n", (int)width, "NAME",
+	       "LOADED", "ARCHIVED", "TYPE", "KIND", "PAYLOAD");
+	for (i = 0; i < n_rows; i++) {
+		const struct list_row *r = &rows[i];
+
+		if (strsprintf(payload, sizeof(payload), "%.16s..",
+			       r->payload) < 0 || !r->payload[0])
+			strscpy_literal(payload, "?");
+		printf("  %-*s  %-6s  %-8s  %-6s  %-4s  %s\n", (int)width,
+		       r->name, r->loaded < 0 ? "?" : r->loaded ? "yes" : "no",
+		       r->archived ? "yes" : "no", r->type ? r->type : "?",
+		       r->kind ? r->kind : "?", payload);
+	}
+}
+
+static void json_kv_string_or_null(struct json_emit *e, const char *key,
+				   const char *s)
+{
+	if (s && s[0])
+		json_kv_string(e, key, s);
+	else
+		json_kv_null(e, key);
+}
+
+static int list_rows_json(const struct list_row *rows, size_t n_rows)
+{
+	struct json_emit e = { .max = JSON_MAX_BYTES };
+	int ret = 0;
+	size_t i;
+
+	json_obj_open(&e);
+	json_kv_int(&e, "schema", 1);
+	json_arr_open(&e, "upatches");
+	for (i = 0; i < n_rows; i++) {
+		const struct list_row *r = &rows[i];
+
+		json_obj_open(&e);
+		json_kv_string(&e, "name", r->name);
+		if (r->loaded < 0)
+			json_kv_null(&e, "loaded");
+		else
+			json_kv_bool(&e, "loaded", r->loaded);
+		json_kv_bool(&e, "archived", r->archived);
+		json_kv_string_or_null(&e, "type", r->type);
+		json_kv_string_or_null(&e, "payload_type", r->kind);
+		json_kv_string_or_null(&e, "payload_sha256", r->payload);
+		json_kv_string_or_null(&e, "error",
+				       r->err ? strerror(-r->err) : NULL);
+		json_obj_close(&e);
+	}
+	json_arr_close(&e);
+	json_obj_close(&e);
+	if (e.err) {
+		pr_err("upatch list: cannot encode the JSON: %s",
+		       strerror(-e.err));
+		ret = 1;
+	} else {
+		printf("%s\n", e.buf);
+	}
+	xfree(e.buf, e.cap);
+	return ret;
 }
 
 /*
@@ -706,13 +797,11 @@ static void list_rows_print(const struct list_row *rows, size_t n_rows)
 static int cmd_upatch_list(int argc, const char **argv)
 {
 	struct dirent **persisted = NULL, **active = NULL;
-	struct json_emit e = { .buf = NULL };
-	int np, na, i, j, ret = 0, opt;
 	struct list_row *rows = NULL;
+	int np, na, i, ret = 0, opt;
 	size_t n_rows = 0;
 	struct opt_parser p;
 	bool json = false;
-	char *jbuf = NULL;
 
 	OPT_INIT(&p, "upatch list", upatch_list_opts, &upatch_list_help, argc,
 		 argv, 1);
@@ -731,154 +820,61 @@ static int cmd_upatch_list(int argc, const char **argv)
 		}
 	}
 
-	np = scandir(UPATCHES_DIR, &persisted, upatch_select,
-		     alphasort);
+	np = scandir(UPATCHES_DIR, &persisted, upatch_select, alphasort);
 	if (np < 0)
 		np = 0;
 	na = scandir(BPFFS_UPATCHES_DIR, &active, is_not_dot, alphasort);
 	if (na < 0)
 		na = 0;
-
-	if (json) {
-		jbuf = xmalloc(65536);
-		if (!jbuf) {
-			ret = 1;
-			goto out;
-		}
-		e.buf = jbuf;
-		e.cap = 65536;
-		json_obj_open(&e);
-		json_kv_int(&e, "schema", 1);
-		json_arr_open(&e, "upatches");
-	} else {
-		printf("Archived upatches (%s):\n", UPATCHES_DIR);
+	if (np || na) {
 		rows = xcalloc((size_t)np + (size_t)na, sizeof(*rows));
 		if (!rows) {
+			pr_err("upatch list: out of memory");
 			ret = 1;
 			goto out;
 		}
 	}
 
 	for (i = 0; i < np; i++) {
-		char path[1024], name[UPATCH_NAME_MAX + 1];
-		char payload_hex[2 * 32 + 1];
-		const char *type, *payload_type;
-		struct list_row *row;
-		struct upatch u;
-		int loaded;
+		struct list_row *row = &rows[n_rows];
 
-		if (strsprintf(path, sizeof(path), "%s/%s",
-			       UPATCHES_DIR,
-			       persisted[i]->d_name) < 0)
+		if (list_archived(persisted[i]->d_name, row))
 			continue;
-		if (upatch_open(path, &u) != 0) {
-			if (!json) {
-				row = list_row_new(rows, &n_rows,
-						   persisted[i]->d_name);
-				row->loaded = "?";
-				row->type = "?";
-				row->kind = "?";
-				strscpy_literal(row->payload, "unreadable");
-			}
-			continue;
-		}
-		upatch_header_name(&u, name);
-		hex_encode(u.hdr.payload_sha256, 32, payload_hex);
-		type = upatch_is_unload(&u) ? "unload" : "load";
-		payload_type = upatch_type_str(&u);
-		loaded = upatch_type_runtime(u.hdr.type) ?
-			 runtime_agent_loaded(name) : upatch_is_loaded(name);
-		upatch_close(&u);
-		if (loaded < 0) {
-			pr_err("upatch list: cannot read the pins of %s: %s",
-			       name, strerror(-loaded));
+		if (row->err || row->loaded < 0)
 			ret = 1;
-		}
-
-		if (json) {
-			json_obj_open(&e);
-			json_kv_string(&e, "name", name);
-			json_kv_string(&e, "type", type);
-			json_kv_string(&e, "payload_type", payload_type);
-			if (loaded < 0)
-				json_kv_null(&e, "loaded");
-			else
-				json_kv_bool(&e, "loaded", loaded);
-			json_kv_bool(&e, "archived", 1);
-			json_kv_string(&e, "payload_sha256", payload_hex);
-			json_obj_close(&e);
-		} else {
-			row = list_row_new(rows, &n_rows, name);
-			if (loaded < 0)
-				row->loaded = "?";
-			else
-				row->loaded = loaded ? "yes" : "no";
-			row->type = type;
-			row->kind = payload_type;
-			memcpy(row->payload, payload_hex, 16);
-			memcpy(row->payload + 16, "..", 3);
-		}
+		n_rows++;
 	}
 
 	for (i = 0; i < na; i++) {
-		char persist[1024];
+		char persist[PATH_MAX];
 		char raw_name[UPATCH_NAME_MAX + 1];
-		const char *nm = active[i]->d_name;
 		struct stat st;
 
-		if (upatch_name_from_bpffs(raw_name, sizeof(raw_name), nm))
+		if (upatch_name_from_bpffs(raw_name, sizeof(raw_name),
+					   active[i]->d_name))
 			continue;
 		if (strsprintf(persist, sizeof(persist), "%s/%s.upatch",
 			       UPATCHES_DIR, raw_name) < 0)
 			continue;
 		if (stat(persist, &st) == 0)
 			continue;
-
-		if (json) {
-			json_obj_open(&e);
-			json_kv_string(&e, "name", raw_name);
-			json_kv_null(&e, "type");
-			json_kv_bool(&e, "loaded", 1);
-			json_kv_bool(&e, "archived", 0);
-			json_kv_null(&e, "payload_sha256");
-			json_obj_close(&e);
-		} else {
-			struct list_row *row;
-
-			row = list_row_new(rows, &n_rows, raw_name);
-			row->loaded = "yes";
-			row->type = "-";
-			row->kind = "-";
-			strscpy_literal(row->payload,
-					"not archived, gone at reboot");
-		}
+		list_pinned(raw_name, &rows[n_rows++]);
 	}
 
-	if (!json && np == 0 && na == 0)
-		printf("  none\n");
-	else if (!json && n_rows)
-		list_rows_print(rows, n_rows);
-
 	if (json) {
-		json_arr_close(&e);
-		json_obj_close(&e);
-		if (e.err) {
-			fprintf(stderr, "upatch list: json encode failed: %s\n",
-				strerror(-e.err));
+		if (list_rows_json(rows, n_rows))
 			ret = 1;
-		} else {
-			printf("%s\n", jbuf);
-		}
+	} else {
+		list_rows_print(rows, n_rows);
 	}
 
 out:
 	for (i = 0; i < np; i++)
 		libc_free(persisted[i]);
 	libc_free(persisted);
-	for (j = 0; j < na; j++)
-		libc_free(active[j]);
+	for (i = 0; i < na; i++)
+		libc_free(active[i]);
 	libc_free(active);
-	xfree(jbuf, 65536);
 	xfree(rows, size_mul((size_t)np + (size_t)na, sizeof(*rows)));
 	return ret;
 }
@@ -890,14 +886,6 @@ out:
  * signature or keyring, so the attr is built by hand.
  */
 
-struct loader_ctx {
-	__u32		sz;
-	__u32		flags;
-	__u32		log_level;
-	__u32		log_size;
-	__u64		log_buf;
-};
-
 struct map_desc {
 	int		map_fd;
 	__u32		max_entries;
@@ -907,6 +895,21 @@ struct map_desc {
 struct prog_desc {
 	int		prog_fd;
 };
+
+struct loader_ctx {
+	__u32		sz;
+	__u32		flags;
+	__u32		log_level;
+	__u32		log_size;
+	__u64		log_buf;
+	struct map_desc	maps[];
+};
+
+static const struct prog_desc *loader_progs(const struct loader_ctx *cx,
+					    __u32 nr_maps)
+{
+	return (const void *)&cx->maps[nr_maps];
+}
 
 static int loader_map_create(__u32 value_size, const void *excl_prog_hash,
 			     __u32 excl_prog_hash_sz)
@@ -1103,27 +1106,21 @@ static int prog_attach_cgroup_skb_fallback(int prog_fd,
 
 	ret = prog_func_name(prog_fd, info, func, sizeof(func));
 	if (ret) {
-		pr_err("program metadata says raw_tracepoint, but loaded "
-		       "program type is cgroup_skb and function name is "
-		       "unavailable; rebuild the upatch with cgroup_skb "
-		       "metadata");
+		pr_err("upatch: program metadata says raw_tracepoint, but loaded program type is cgroup_skb and function name is unavailable; rebuild the upatch with cgroup_skb metadata");
 		return ret;
 	}
 	ret = cgroup_skb_attach_type_from_name(func, &attach_type);
 	if (ret) {
-		pr_err("program metadata says raw_tracepoint, but loaded "
-		       "program type is cgroup_skb and function '%s' does "
-		       "not identify ingress or egress; rebuild the upatch "
-		       "with cgroup_skb metadata", func);
+		pr_err("upatch: program metadata says raw_tracepoint, but loaded program type is cgroup_skb and function '%s' does not identify ingress or egress; rebuild the upatch with cgroup_skb metadata",
+		       func);
 		return ret;
 	}
-	pr_warn("program metadata says raw_tracepoint, but loaded program "
-		"type is cgroup_skb; inferring %s from function '%s'",
+	pr_warn("upatch: program metadata says raw_tracepoint, but loaded program type is cgroup_skb; inferring %s from function '%s'",
 		attach_type == BPF_CGROUP_INET_EGRESS ? "egress" : "ingress",
 		func);
 	ret = prog_attach_cgroup_skb(prog_fd, attach_type);
 	if (ret >= 0)
-		pr_info("attached cgroup_skb fallback as %s",
+		pr_info("upatch: attached cgroup_skb fallback as %s",
 			attach_type == BPF_CGROUP_INET_EGRESS ?
 			"egress" : "ingress");
 	return ret;
@@ -1297,6 +1294,8 @@ static const char *attach_kind_name(__u32 kind)
 		return "uprobe";
 	case UPATCH_ATTACH_URETPROBE:
 		return "uretprobe";
+	case UPATCH_ATTACH_USDT:
+		return "usdt";
 	default:
 		return "unknown";
 	}
@@ -1318,30 +1317,144 @@ static const char *link_kind_name(const struct prog_spec *spec, int link_fd)
 	return kind ? kind : attach_kind_name(spec->kind);
 }
 
-static int prepare_uprobe_targets(struct prog_spec *specs,
-				  __u32 nr_progs)
+static int uprobe_target_unread(const char *path, int err)
+{
+	pr_err("upatch: uprobe target %s cannot be read: %s", path,
+	       strerror(err));
+	return -err;
+}
+
+static int uprobe_target_reopen(const struct prog_spec *spec, int root_fd,
+				struct stat *st)
+{
+	const char *path = spec->uprobe_path;
+	char proc_path[64];
+	int path_fd, fd;
+
+	path_fd = open_in_root(root_fd, path, O_PATH);
+	if (path_fd < 0) {
+		pr_err("upatch: uprobe target %s cannot be opened: %s", path,
+		       strerror(-path_fd));
+		return path_fd;
+	}
+	if (fstat(path_fd, st) != 0) {
+		fd = uprobe_target_unread(path, errno);
+	} else if (!S_ISREG(st->st_mode)) {
+		pr_err("upatch: uprobe target %s is not a regular file", path);
+		fd = -ESTALE;
+	} else if (strsprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d",
+			      path_fd) < 0) {
+		fd = -E2BIG;
+	} else {
+		fd = open(proc_path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			fd = uprobe_target_unread(path, errno);
+	}
+	close(path_fd);
+	return fd;
+}
+
+static int uprobe_target_check(const struct prog_spec *spec, int fd)
+{
+	char have[2 * UPATCH_BUILD_ID_MAX + 1];
+	char want[2 * UPATCH_BUILD_ID_MAX + 1];
+	const char *path = spec->uprobe_path;
+	__u8 build_id[UPATCH_BUILD_ID_MAX];
+	__u32 build_id_len = 0, i;
+	struct stat st;
+	int ret;
+
+	if (fstat(fd, &st) != 0)
+		return uprobe_target_unread(path, errno);
+	if (st.st_dev != spec->target_stat.st_dev ||
+	    st.st_ino != spec->target_stat.st_ino) {
+		pr_err("upatch: uprobe target %s was replaced while it was opened",
+		       path);
+		return -ESTALE;
+	}
+	for (i = 0; i < spec->nr_uprobe_offsets; i++) {
+		if (spec->uprobe_offsets[i] < (__u64)st.st_size)
+			continue;
+		pr_err("upatch: uprobe target %s has %lld bytes, the upatch probes offset 0x%llx",
+		       path, (__s64)st.st_size, spec->uprobe_offsets[i]);
+		return -ERANGE;
+	}
+	for (i = 0; spec->usdt_ref_ctr_offsets && i < spec->nr_uprobe_offsets; i++) {
+		if (spec->usdt_ref_ctr_offsets[i] < (__u64)st.st_size)
+			continue;
+		pr_err("upatch: uprobe target %s has %lld bytes, the upatch has a usdt semaphore at offset 0x%llx",
+		       path, (__s64)st.st_size, spec->usdt_ref_ctr_offsets[i]);
+		return -ERANGE;
+	}
+	ret = elf_build_id_fd(fd, build_id, &build_id_len);
+	if (ret) {
+		pr_err("upatch: uprobe target %s has no build ID shirudo can read",
+		       path);
+		return ret == -EACCES || ret == -EPERM ? ret : -ESTALE;
+	}
+	if (build_id_len == spec->build_id_len &&
+	    !memcmp(build_id, spec->build_id, build_id_len))
+		return 0;
+	hex_encode(build_id, build_id_len, have);
+	hex_encode(spec->build_id, spec->build_id_len, want);
+	pr_err("upatch: uprobe target %s has build ID %s, the upatch was built for %s",
+	       path, have, want);
+	return -ESTALE;
+}
+
+/* 0, or the -errno of the first target that fails, which *failed names. */
+static int prepare_uprobe_targets(struct prog_spec *specs, __u32 nr_progs,
+				  int root_fd, const char **failed)
 {
 	__u32 i;
 
 	for (i = 0; i < nr_progs; i++) {
 		struct prog_spec *spec = &specs[i];
-		int fd;
+		int fd, ret;
 
 		/* A file-bound uprobe finds its files when it attaches. */
 		if (!kind_has_uprobe_target(spec->kind) || spec->file_bound)
 			continue;
-		fd = uprobe_target_open_host(spec);
+		*failed = spec->uprobe_path;
+		/* The specs name registers of the machine the binary was built for. */
+		if (kind_is_usdt(spec->kind) &&
+		    spec->usdt_machine != usdt_host_machine()) {
+			pr_err("upatch: uprobe target %s was built for another machine than this host",
+			       spec->uprobe_path);
+			return -ESTALE;
+		}
+		fd = uprobe_target_reopen(spec, root_fd, &spec->target_stat);
 		if (fd < 0)
 			return fd;
+		ret = uprobe_target_check(spec, fd);
+		if (ret) {
+			close(fd);
+			return ret;
+		}
 		spec->target_fd = fd;
 	}
 	return 0;
+}
+
+/* The BPF cookie of each usdt site, its spec id, as usdt.bpf.h reads it. */
+static __u64 *usdt_cookies(const struct prog_spec *spec)
+{
+	__u64 *cookies;
+	__u32 i;
+
+	cookies = xcalloc(spec->nr_uprobe_offsets, sizeof(*cookies));
+	if (!cookies)
+		return NULL;
+	for (i = 0; i < spec->nr_uprobe_offsets; i++)
+		cookies[i] = spec->usdt_spec_ids[i];
+	return cookies;
 }
 
 static int prog_attach_uprobe_multi(int prog_fd,
 				    const struct prog_spec *spec)
 {
 	union bpf_attr attr = {};
+	__u64 *cookies = NULL;
 	long fd;
 
 	if (spec->target_fd < 0 || !spec->uprobe_path ||
@@ -1355,9 +1468,20 @@ static int prog_attach_uprobe_multi(int prog_fd,
 	attr.link_create.uprobe_multi.flags = BPF_F_UPROBE_MULTI_PATH_FD;
 	if (spec->kind == UPATCH_ATTACH_URETPROBE_MULTI)
 		attr.link_create.uprobe_multi.flags |= BPF_F_UPROBE_MULTI_RETURN;
+	if (kind_is_usdt(spec->kind)) {
+		cookies = usdt_cookies(spec);
+		if (!cookies)
+			return -ENOMEM;
+		attr.link_create.uprobe_multi.cookies = ptr_to_u64(cookies);
+		attr.link_create.uprobe_multi.ref_ctr_offsets =
+			ptr_to_u64(spec->usdt_ref_ctr_offsets);
+	}
 	attr.link_create.uprobe_multi.path_fd = (__u32)spec->target_fd;
 	fd = syscall(__NR_bpf, BPF_LINK_CREATE, &attr, sizeof(attr));
-	return fd >= 0 ? (int)fd : -errno;
+	if (fd < 0)
+		fd = -errno;
+	xfree(cookies, (size_t)spec->nr_uprobe_offsets * sizeof(*cookies));
+	return (int)fd;
 }
 
 /*
@@ -1414,6 +1538,7 @@ static int prog_attach_for_spec(int prog_fd,
 		return prog_attach_netfilter_ipv6_pre_routing(prog_fd);
 	case UPATCH_ATTACH_UPROBE_MULTI:
 	case UPATCH_ATTACH_URETPROBE_MULTI:
+	case UPATCH_ATTACH_USDT:
 		return prog_attach_uprobe_multi(prog_fd, spec);
 	case UPATCH_ATTACH_KPROBE_MULTI:
 	case UPATCH_ATTACH_KRETPROBE_MULTI:
@@ -1476,6 +1601,55 @@ static bool site_unreported(const struct prog_spec *spec,
  * the descriptor it was opened through fixes the inode, and the name the
  * kernel reports can differ from the signed path by a symlink.
  */
+struct usdt_link_sites {
+	__u64	*offsets;
+	__u64	*ref_ctr_offsets;
+	__u64	*cookies;
+};
+
+static int usdt_link_read(int link_fd, __u32 count, struct usdt_link_sites *sites)
+{
+	struct bpf_link_info info = {};
+	__u32 len = sizeof(info);
+
+	sites->offsets = xcalloc(count, sizeof(__u64));
+	sites->ref_ctr_offsets = xcalloc(count, sizeof(__u64));
+	sites->cookies = xcalloc(count, sizeof(__u64));
+	if (!sites->offsets || !sites->ref_ctr_offsets || !sites->cookies)
+		return -ENOMEM;
+	info.uprobe_multi.offsets = ptr_to_u64(sites->offsets);
+	info.uprobe_multi.ref_ctr_offsets = ptr_to_u64(sites->ref_ctr_offsets);
+	info.uprobe_multi.cookies = ptr_to_u64(sites->cookies);
+	info.uprobe_multi.count = count;
+	if (bpf_link_get_info_by_fd(link_fd, &info, &len))
+		return -errno;
+	return info.uprobe_multi.count == count ? 0 : -EXDEV;
+}
+
+/*
+ * The sites, semaphores and cookies of a usdt link, which the kernel
+ * reports in the order they were given, against the signed ones.
+ */
+static int usdt_link_matches(int link_fd, const struct prog_spec *spec)
+{
+	struct usdt_link_sites sites = {};
+	__u32 i, count = spec->nr_uprobe_offsets;
+	size_t size = (size_t)count * sizeof(__u64);
+	int ret;
+
+	ret = usdt_link_read(link_fd, count, &sites);
+	for (i = 0; !ret && i < count; i++) {
+		if (sites.offsets[i] != spec->uprobe_offsets[i] ||
+		    sites.ref_ctr_offsets[i] != spec->usdt_ref_ctr_offsets[i] ||
+		    sites.cookies[i] != spec->usdt_spec_ids[i])
+			ret = -EXDEV;
+	}
+	xfree(sites.offsets, size);
+	xfree(sites.ref_ctr_offsets, size);
+	xfree(sites.cookies, size);
+	return ret;
+}
+
 static int link_matches_spec(int link_fd,
 			     const struct prog_spec *spec, __u32 ifindex)
 {
@@ -1545,6 +1719,12 @@ static int link_matches_spec(int link_fd,
 		    !!(info.uprobe_multi.flags & BPF_F_UPROBE_MULTI_RETURN) != ret)
 			return -EXDEV;
 		return 0;
+	case UPATCH_ATTACH_USDT:
+		if (info.type != BPF_LINK_TYPE_UPROBE_MULTI ||
+		    info.uprobe_multi.count != spec->nr_uprobe_offsets ||
+		    (info.uprobe_multi.flags & BPF_F_UPROBE_MULTI_RETURN))
+			return -EXDEV;
+		return usdt_link_matches(link_fd, spec);
 	case UPATCH_ATTACH_KPROBE_MULTI:
 	case UPATCH_ATTACH_KRETPROBE_MULTI:
 		ret = spec->kind == UPATCH_ATTACH_KRETPROBE_MULTI;
@@ -1705,7 +1885,8 @@ static int pin_xdp_prog(int prog_fd, const char *name, __u32 index)
 		return -ENAMETOOLONG;
 	ret = obj_repin(prog_fd, pin);
 	if (ret)
-		pr_err("pin XDP program %s: %s", pin, strerror(-ret));
+		pr_err("upatch: cannot pin XDP program %s: %s",
+		       pin, strerror(-ret));
 	return ret;
 }
 
@@ -1737,7 +1918,7 @@ static int xdp_attach_one(int prog_fd, const struct prog_spec *spec,
 		return XDP_ERR_OCCUPIED;
 	/* Not a kernel without the link type: EOPNOTSUPP would read as one. */
 	if (xdp_driver_refused(fd)) {
-		pr_info("XDP: the driver of %s refused the program: %s",
+		pr_info("xdp: the driver of %s refused the program: %s",
 			dev->name, strerror(-fd));
 		return XDP_ERR_DRIVER_SETTINGS;
 	}
@@ -1775,27 +1956,28 @@ static int attach_xdp_devices(int prog_fd, const struct prog_spec *spec,
 			return -ENAMETOOLONG;
 		ret = xdp_attach_one(prog_fd, spec, dev, pin);
 		if (ret == XDP_ERR_NO_NATIVE) {
-			pr_warn("XDP: skipping %s (ifindex %u, class %u): native XDP unsupported",
+			pr_warn("xdp: skipping %s (ifindex %u, class %u): native XDP unsupported",
 				dev->name, dev->ifindex, xdp_device_class(dev));
 			continue;
 		}
 		if (xdp_attach_skippable(ret, dev)) {
-			pr_warn("XDP: skipping %s (ifindex %u): %s", dev->name,
-				dev->ifindex, xdp_attach_strerror(ret));
+			pr_warn("xdp: skipping %s (ifindex %u): %s",
+				dev->name, dev->ifindex,
+				xdp_attach_strerror(ret));
 			continue;
 		}
 		if (ret) {
-			pr_err("XDP: attach %s (ifindex %u): %s", dev->name,
-			       dev->ifindex, xdp_attach_strerror(ret));
+			pr_err("xdp: cannot attach to %s (ifindex %u): %s",
+			       dev->name, dev->ifindex, xdp_attach_strerror(ret));
 			return ret;
 		}
 		(*pinned)++;
 		attached++;
-		pr_info("XDP: attached %s (ifindex %u, class %u) at %s",
+		pr_info("xdp: attached %s (ifindex %u, class %u) at %s",
 			dev->name, dev->ifindex, xdp_device_class(dev), pin);
 	}
 	if (!attached)
-		pr_info("XDP: no attachable interface matches signed class mask %u yet",
+		pr_info("xdp: no attachable interface matches signed class mask %u yet",
 			spec->device_classes);
 	return 0;
 }
@@ -2011,9 +2193,8 @@ static void unpin_uprobe_prog(const char *name, __u32 index)
  * A failure unpins what this call pinned: the upatch is then neither
  * archived nor measured, so none of its programs may stay attached.
  */
-static int attach_and_pin_progs(const struct loader_ctx *cx,
-				size_t prog_desc_off, __u32 nr_progs,
-				const char *name,
+static int attach_and_pin_progs(const struct prog_desc *progs,
+				__u32 nr_progs, const char *name,
 				const struct prog_spec *specs)
 {
 	char dir[PATH_MAX], serializers_dir[PATH_MAX + 16];
@@ -2041,8 +2222,8 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 
 	ret = mkdir_if_absent(BPFFS_UPATCHES_DIR, 0700, NULL);
 	if (ret) {
-		pr_err("mkdir %s: %s", BPFFS_UPATCHES_DIR,
-		       strerror(-ret));
+		pr_err("upatch: cannot create %s: %s",
+		       BPFFS_UPATCHES_DIR, strerror(-ret));
 		return ret;
 	}
 	if (strsprintf(serializers_dir, sizeof(serializers_dir),
@@ -2061,7 +2242,8 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 	}
 	ret = mkdir_if_absent(dir, 0700, &made_dir);
 	if (ret) {
-		pr_err("mkdir %s: %s", dir, strerror(-ret));
+		pr_err("upatch: cannot create %s: %s",
+		       dir, strerror(-ret));
 		goto out;
 	}
 	grant = pin_grant_open(name);
@@ -2072,16 +2254,14 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 	count_attach_progs(specs, nr_progs, &attach_count);
 
 	for (i = 0; i < nr_progs; i++) {
-		const struct prog_desc *pd =
-			(const void *)((const char *)cx + prog_desc_off +
-				       (size_t)i * sizeof(*pd));
-		int inner_fd = pd->prog_fd;
+		int inner_fd = progs[i].prog_fd;
 		const struct prog_spec *spec = &specs[i];
 		const char *kind;
 		int link_fd;
 
 		if (inner_fd <= 0) {
-			pr_err("loader produced no fd for prog %u", i);
+			pr_err("upatch: loader produced no fd for prog %u",
+			       i);
 			ret = -EINVAL;
 			goto out;
 		}
@@ -2093,14 +2273,14 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 			ret = mkdir_if_absent(serializers_dir, 0700,
 					      &made_serializers);
 			if (ret) {
-				pr_err("mkdir %s: %s", serializers_dir,
-				       strerror(-ret));
+				pr_err("upatch: cannot create %s: %s",
+				       serializers_dir, strerror(-ret));
 				goto out;
 			}
 			ret = obj_repin(inner_fd, pin);
 			if (ret) {
-				pr_err("pin serializer %s: %s", pin,
-				       strerror(-ret));
+				pr_err("upatch: cannot pin serializer %s: %s",
+				       pin, strerror(-ret));
 				goto out;
 			}
 			made[i] = true;
@@ -2112,8 +2292,8 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 			test_fd = inner_fd;
 			ret = obj_repin(inner_fd, pin);
 			if (ret) {
-				pr_err("pin test-run program %s: %s", pin,
-				       strerror(-ret));
+				pr_err("upatch: cannot pin test-run program %s: %s",
+				       pin, strerror(-ret));
 				goto out;
 			}
 			made[i] = true;
@@ -2153,20 +2333,20 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 		link_fd = prog_attach_for_spec(inner_fd, spec);
 		if (link_fd < 0) {
 			if (kind_has_uprobe_target(spec->kind))
-				pr_err("attach prog %u (%s %s:%s): %s", i,
-				       attach_kind_name(spec->kind),
+				pr_err("upatch: cannot attach program %u (%s %s:%s): %s",
+				       i, attach_kind_name(spec->kind),
 				       spec->uprobe_path, spec->target,
 				       strerror(-link_fd));
 			else if (kind_is_kprobe_multi(spec->kind))
-				pr_err("attach prog %u (%s, %u symbols): %s", i,
-				       attach_kind_name(spec->kind), spec->nr_kprobe_syms,
-				       strerror(-link_fd));
+				pr_err("upatch: cannot attach program %u (%s, %u symbols): %s",
+				       i, attach_kind_name(spec->kind),
+				       spec->nr_kprobe_syms, strerror(-link_fd));
 			else if (spec->target[0])
-				pr_err("attach prog %u (%s %s): %s",
+				pr_err("upatch: cannot attach program %u (%s %s): %s",
 				       i, attach_kind_name(spec->kind),
 				       spec->target, strerror(-link_fd));
 			else
-				pr_err("attach prog %u (%s): %s",
+				pr_err("upatch: cannot attach program %u (%s): %s",
 				       i, attach_kind_name(spec->kind),
 				       strerror(-link_fd));
 			ret = link_fd;
@@ -2176,14 +2356,13 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 		ret = link_matches_spec(link_fd, spec, 0);
 		if (ret) {
 			if (kind_is_kprobe_multi(spec->kind))
-				pr_err("attach prog %u (%s, %u symbols): the link "
-				       "is not at the site the metadata names: %s",
+				pr_err("upatch: program %u (%s, %u symbols) is not linked at the site the metadata names: %s",
 				       i, attach_kind_name(spec->kind),
 				       spec->nr_kprobe_syms, strerror(-ret));
 			else
-				pr_err("attach prog %u (%s %s): the link is not at "
-				       "the site the metadata names: %s", i,
-				       attach_kind_name(spec->kind), spec->target, strerror(-ret));
+				pr_err("upatch: program %u (%s %s) is not linked at the site the metadata names: %s",
+				       i, attach_kind_name(spec->kind),
+				       spec->target, strerror(-ret));
 			close(link_fd);
 			goto out;
 		}
@@ -2191,7 +2370,8 @@ static int attach_and_pin_progs(const struct loader_ctx *cx,
 		ret = obj_pin(link_fd, pin);
 		close(link_fd);
 		if (ret) {
-			pr_err("pin %s: %s", pin, strerror(-ret));
+			pr_err("upatch: cannot pin %s: %s",
+			       pin, strerror(-ret));
 			goto out;
 		}
 		made[i] = true;
@@ -2257,7 +2437,7 @@ out:
  * logged and left unobservable until the next load. bpffs reserves dots
  * in path components, so libbpf's .bss, .data and .rodata are skipped.
  */
-static int pin_upatch_maps(const struct loader_ctx *cx,
+static int pin_upatch_maps(const struct map_desc *maps,
 			   __u32 nr_maps, __u32 shared_policy_map_idx,
 			   __u32 shared_socket_policy_map_idx,
 			   const char *name)
@@ -2275,15 +2455,12 @@ static int pin_upatch_maps(const struct loader_ctx *cx,
 		return -ENAMETOOLONG;
 	ret = mkdir_if_absent(maps_dir, 0700, NULL);
 	if (ret) {
-		pr_warn("upatch maps: mkdir %s: %s (continuing without "
-			"map pins)", maps_dir, strerror(-ret));
+		pr_warn("upatch maps: mkdir %s: %s (continuing without map pins)",
+			maps_dir, strerror(-ret));
 		return 0;
 	}
 	for (i = 0; i < nr_maps; i++) {
-		const struct map_desc *md =
-			(const void *)((const char *)cx +
-				       sizeof(struct loader_ctx) +
-				       (size_t)i * sizeof(*md));
+		const struct map_desc *md = &maps[i];
 		struct bpf_map_info info = {};
 		__u32 info_len = sizeof(info);
 		struct stat st;
@@ -2360,34 +2537,98 @@ err:
 static int remove_pin_dir(const char *name);
 
 /*
- * The value `upatch unload` checks and every undo pass compares with the
- * records, unforgeable behind bpf2's xattr guard. Pins without it are
- * ones no record covers, which the next upatch command would take out
- * after this load's own record: the load is taken out here, before it.
+ * A load that cannot write a record on its pin directory is taken out
+ * here: pins without their payload are ones no record covers, which the
+ * next upatch command would take out after this load's own record.
  */
-static int set_pin_payload(const char *name, const __u8 payload[32])
+static int pin_record_failed(const char *name, const char *what, int err)
 {
-	char dir[PATH_MAX];
-	int ret;
-
-	if (upatch_pin_path(dir, sizeof(dir), name, NULL))
-		return -ENAMETOOLONG;
-#ifdef CONFIG_STOCK_KERNEL
-	/* A stock kernel's bpffs takes no xattr. */
-	ret = upatch_pin_payload_set(name, payload);
-	if (!ret)
-		return 0;
-#else
-	if (!setxattr(dir, XATTR_PAYLOAD, payload, 32, 0))
-		return 0;
-	ret = -errno;
-#endif
-	pr_err("upatch: cannot record the payload on %s: %s; undoing the load",
-	       dir, strerror(-ret));
+	pr_err("upatch: cannot record the %s of %s: %s; undoing the load",
+	       what, name, strerror(-err));
 	if (remove_pin_dir(name))
 		pr_err("upatch: %s could not be undone; the next upatch command takes it out",
 		       name);
+	return err;
+}
+
+/* Only the patched kernel guards the pin directory and its xattrs. */
+static int set_pin_record(const char *name, const char *xattr,
+			  const void *value, size_t len, const char *what)
+{
+#ifdef CONFIG_STOCK_KERNEL
+	int ret = upatch_pin_record_set(name, xattr, value, len);
+
+	if (ret)
+		return pin_record_failed(name, what, ret);
+#else
+	char dir[PATH_MAX];
+
+	if (upatch_pin_path(dir, sizeof(dir), name, NULL))
+		return pin_record_failed(name, what, -ENAMETOOLONG);
+	if (setxattr(dir, xattr, value, len, 0))
+		return pin_record_failed(name, what, -errno);
+#endif
+	return 0;
+}
+
+/*
+ * The file each uprobe program probes, in program order: the inode
+ * prepare_uprobe_targets() checked, which the links keep, so that status
+ * can tell when the path names another.
+ */
+static int set_pin_probed(const char *name, const struct prog_spec *specs,
+			  __u32 nr_progs)
+{
+	struct upatch_probed *probed;
+	size_t nr_probed = 0;
+	int ret = 0;
+	__u32 i;
+
+	probed = xcalloc(nr_progs, sizeof(*probed));
+	if (!probed)
+		return pin_record_failed(name, "probed files", -ENOMEM);
+	for (i = 0; i < nr_progs; i++) {
+		if (!kind_has_uprobe_target(specs[i].kind))
+			continue;
+		probed[nr_probed].dev = specs[i].target_stat.st_dev;
+		probed[nr_probed].ino = specs[i].target_stat.st_ino;
+		nr_probed++;
+	}
+	if (nr_probed)
+		ret = set_pin_record(name, XATTR_PROBED, probed,
+				     nr_probed * sizeof(*probed),
+				     "probed files");
+	xfree(probed, size_mul(nr_progs, sizeof(*probed)));
 	return ret;
+}
+
+/*
+ * The signed path of the first uprobe or uretprobe program, which the
+ * location names when that program is behind the first link: the kernel
+ * knows the file by the descriptor perf_event_open_uprobe() named.
+ */
+static int set_pin_uprobe_path(const char *name, const struct prog_spec *specs,
+			       __u32 nr_progs)
+{
+	__u32 i;
+
+	for (i = 0; i < nr_progs; i++) {
+		if (kind_is_uprobe_single(specs[i].kind))
+			return set_pin_record(name, XATTR_UPROBE_PATH,
+					      specs[i].uprobe_path,
+					      strlen(specs[i].uprobe_path),
+					      "uprobe path");
+	}
+	return 0;
+}
+
+/*
+ * The value `upatch unload` checks and every undo pass compares with the
+ * records.
+ */
+static int set_pin_payload(const char *name, const __u8 payload[32])
+{
+	return set_pin_record(name, XATTR_PAYLOAD, payload, 32, "payload");
 }
 
 #ifndef CONFIG_STOCK_KERNEL
@@ -2401,8 +2642,8 @@ static int trust_anchor_keyring(key_serial_t *keyring, key_serial_t *serial,
 
 	ret = identity_read(&id);
 	if (ret) {
-		pr_err("no trust anchor frozen this boot: %s (run `shirudo "
-		       "init`)", strerror(-ret));
+		pr_err("upatch: no trust anchor frozen this boot: %s (run `shirudo init`)",
+		       strerror(-ret));
 		rep_fail(rep, "pre_flight", "keyring_missing", -ret,
 			 "no trust anchor frozen this boot");
 		return -1;
@@ -2410,7 +2651,7 @@ static int trust_anchor_keyring(key_serial_t *keyring, key_serial_t *serial,
 	ring = keyring_bpf_serial();
 	if (id.keyring_type != SIG_KEYRING_BPF ||
 	    ring <= 0 || ring != id.keyring_serial) {
-		pr_err("the kernel BPF keyring differs from the frozen anchor");
+		pr_err("upatch: the kernel BPF keyring differs from the frozen anchor");
 		rep_fail(rep, "pre_flight", "tampered", 0,
 			 "BPF keyring is not the frozen anchor");
 		return -1;
@@ -2429,13 +2670,12 @@ static int trust_anchor_keyring(key_serial_t *keyring, key_serial_t *serial,
 static void close_loader_fds(const struct loader_ctx *cx,
 			     __u32 nr_maps, __u32 nr_progs)
 {
-	const struct map_desc *md = (const void *)(cx + 1);
-	const struct prog_desc *pd = (const void *)(md + nr_maps);
+	const struct prog_desc *pd = loader_progs(cx, nr_maps);
 	__u32 i;
 
 	for (i = 0; i < nr_maps; i++) {
-		if (md[i].map_fd > 0)
-			close(md[i].map_fd);
+		if (cx->maps[i].map_fd > 0)
+			close(cx->maps[i].map_fd);
 	}
 	for (i = 0; i < nr_progs; i++) {
 		if (pd[i].prog_fd > 0)
@@ -2464,14 +2704,15 @@ static void label_fd(int fd, const char *path,
 			strerror(errno));
 }
 
-static void label_path(const struct upatch_policy_label_entry *entry)
+static void label_path(const struct upatch_policy_label_entry *entry,
+		       int root_fd)
 {
 	int fd;
 
-	fd = open(entry->path, O_RDONLY | O_CLOEXEC);
+	fd = open_in_root(root_fd, entry->path, O_RDONLY);
 	if (fd < 0) {
 		pr_warn("upatch: cannot label %s for policy %s: %s",
-			entry->path, entry->policy, strerror(errno));
+			entry->path, entry->policy, strerror(-fd));
 		return;
 	}
 	label_fd(fd, entry->path, entry);
@@ -2523,7 +2764,7 @@ static int label_matches(DIR *dir, int dir_fd, const char *pattern,
 }
 
 static void label_pattern(const struct upatch_policy_label_entry *entry,
-			  const char *pattern)
+			  const char *pattern, int root_fd)
 {
 	char dir_path[UPATCH_POLICY_PATH_MAX];
 	int dir_fd, nr_labeled;
@@ -2532,13 +2773,17 @@ static void label_pattern(const struct upatch_policy_label_entry *entry,
 	/* The directory with its '/', which a pattern in the root keeps. */
 	memcpy(dir_path, entry->path, pattern - entry->path);
 	dir_path[pattern - entry->path] = '\0';
-	dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	dir = dir_fd < 0 ? NULL : fdopendir(dir_fd);
+	dir_fd = open_in_root(root_fd, dir_path, O_RDONLY | O_DIRECTORY);
+	if (dir_fd < 0) {
+		pr_warn("upatch: cannot label %s for policy %s: %s",
+			entry->path, entry->policy, strerror(-dir_fd));
+		return;
+	}
+	dir = fdopendir(dir_fd);
 	if (!dir) {
 		pr_warn("upatch: cannot label %s for policy %s: %s",
 			entry->path, entry->policy, strerror(errno));
-		if (dir_fd >= 0)
-			close(dir_fd);
+		close(dir_fd);
 		return;
 	}
 	nr_labeled = label_matches(dir, dir_fd, pattern, entry);
@@ -2555,7 +2800,7 @@ static void label_pattern(const struct upatch_policy_label_entry *entry,
  * From the copy the kernel's signature check covered, not from the file
  * again, which may hold other labels by now.
  */
-static void apply_policy_labels(const struct upatch *u)
+static void apply_policy_labels(const struct upatch *u, int root_fd)
 {
 	struct upatch_policy_label_header header;
 	struct upatch_policy_label_entry entry;
@@ -2573,9 +2818,9 @@ static void apply_policy_labels(const struct upatch *u)
 		       sizeof(entry));
 		pattern = policy_path_pattern(entry.path);
 		if (pattern)
-			label_pattern(&entry, pattern);
+			label_pattern(&entry, pattern, root_fd);
 		else
-			label_path(&entry);
+			label_path(&entry, root_fd);
 	}
 }
 
@@ -2585,6 +2830,8 @@ struct signed_load {
 	const char		*label;
 	struct op_report	*rep;		/* NULL for boot restore */
 	bool			verify_only;
+	int			root_fd;	/* open_in_root() of its signed paths */
+	struct upatch_target_err *target_err;	/* boot restore's, or NULL */
 	char			upatch_name[UPATCH_NAME_MAX + 1];
 	key_serial_t		keyring;
 	key_serial_t		serial;
@@ -2594,7 +2841,6 @@ struct signed_load {
 	int			prog_fd;
 	struct loader_ctx	*cx;
 	size_t			ctx_sz;
-	size_t			prog_desc_off;
 	int			policy_map_fd;
 	int			socket_policy_map_fd;
 	__u32			shared_policy_map_idx;
@@ -2611,8 +2857,8 @@ struct signed_load {
 static int refuse_unload_directive(const struct signed_load *sl)
 {
 	if (!sl->verify_only && upatch_is_unload(sl->u)) {
-		pr_err("upatch load: %s is an UNLOAD directive; "
-		       "use `shirudo upatch unload`", sl->label);
+		pr_err("upatch load: %s is an unload directive; use `shirudo upatch unload`",
+		       sl->label);
 		rep_fail(sl->rep, "parse", "parser_rejected", 0,
 			 "is an UNLOAD directive");
 		return 1;
@@ -2639,8 +2885,7 @@ static int upatch_signed_name_check(struct signed_load *sl)
 	}
 	/* The header's copy of the name is what everything else reads. */
 	if (!upatch_name_signed(sl->u)) {
-		pr_err("upatch: the name of '%s' is not signature-covered or "
-		       "differs from the signed one; rebuild the artifact",
+		pr_err("upatch: the name of '%s' is not signature-covered or differs from the signed one; rebuild the artifact",
 		       sl->upatch_name);
 		rep_fail(rep, "parse", "parser_rejected", 0,
 			 "name not signed");
@@ -2671,8 +2916,7 @@ static int upatch_payload_check(const struct signed_load *sl)
 	}
 	if (memneq_explicit(content_digest, u->hdr.payload_sha256,
 			    sizeof(content_digest))) {
-		pr_err("upatch: payload_sha256 does not match signed "
-		       "content (insns || data); refusing");
+		pr_err("upatch: payload_sha256 does not match signed content (insns || data); refusing");
 		rep_fail(rep, "parse", "parser_rejected", 0,
 			 "payload_sha256 mismatch");
 		return 1;
@@ -2775,8 +3019,7 @@ static int kinds_unsupported(const struct signed_load *sl)
  */
 static int lsm_unsupported(const struct signed_load *sl)
 {
-	const struct prog_desc *pd = (const void *)((const char *)sl->cx +
-						    sl->prog_desc_off);
+	const struct prog_desc *pd = loader_progs(sl->cx, sl->u->hdr.nr_maps);
 	struct stock_kernel k;
 	const char *why;
 	__u32 i;
@@ -2797,6 +3040,14 @@ static int lsm_unsupported(const struct signed_load *sl)
 }
 #endif
 
+/* A path too long for the note leaves it empty: no target is named. */
+static void target_err_note(struct upatch_target_err *target, const char *path,
+			    int err)
+{
+	if (target && strscpy(target->path, path, sizeof(target->path)) >= 0)
+		target->err = err;
+}
+
 /*
  * The attach metadata is signed with the data, which the kernel has
  * not verified yet at this point: parsing it strictly here keeps a
@@ -2810,6 +3061,7 @@ static int upatch_attach_prepare(struct signed_load *sl)
 {
 	struct op_report *rep = sl->rep;
 	const struct upatch *u = sl->u;
+	const char *failed = NULL;
 	const void *attach;
 	__u32 attach_len;
 	int ret;
@@ -2818,8 +3070,7 @@ static int upatch_attach_prepare(struct signed_load *sl)
 		return 0;
 	attach = upatch_signed_attach(u, &attach_len);
 	if (!attach) {
-		pr_err("upatch: the attach metadata of '%s' is not "
-		       "signature-covered; rebuild the artifact",
+		pr_err("upatch: the attach metadata of '%s' is not signature-covered; rebuild the artifact",
 		       sl->upatch_name);
 		rep_fail(rep, "parse", "parser_rejected", 0,
 			 "attach metadata not signed");
@@ -2838,14 +3089,16 @@ static int upatch_attach_prepare(struct signed_load *sl)
 	if (kinds_unsupported(sl))
 		return 1;
 #endif
-	ret = prepare_uprobe_targets(sl->prog_specs, u->hdr.nr_progs);
+	ret = prepare_uprobe_targets(sl->prog_specs, u->hdr.nr_progs,
+				     sl->root_fd, &failed);
 	if (ret) {
 		const char *cat = cat_from_target_errno(-ret);
 
-		pr_err("uprobe target verification failed (%s): %s",
+		pr_err("upatch: uprobe target verification failed (%s): %s",
 		       cat, strerror(-ret));
 		rep_fail(rep, "target_verify", cat, -ret,
 			 "uprobe target verification failed");
+		target_err_note(sl->target_err, failed, -ret);
 		return 1;
 	}
 	return 0;
@@ -2876,7 +3129,7 @@ static int loader_map_prepare(struct signed_load *sl)
 
 	if (sha256_buffer(upatch_loader(u), u->hdr.loader_insns_len,
 			  loader_digest)) {
-		pr_err("__loader.map: cannot hash the loader");
+		pr_err("upatch: __loader.map: cannot hash the loader");
 		rep_fail(rep, "signed_loader_load", "unknown", EIO,
 			 "loader digest failed");
 		return 1;
@@ -2930,9 +3183,11 @@ static int loader_prog_load(struct signed_load *sl)
 	if (sl->prog_fd < 0) {
 		int e = errno;
 
-		pr_err("BPF_PROG_LOAD (signed loader): %s", strerror(e));
+		pr_err("upatch: BPF_PROG_LOAD of the signed loader failed: %s",
+		       strerror(e));
 		if (vlog[0])
-			fprintf(stderr, "loader verifier log:\n%s\n", vlog);
+			fprintf(stderr, "upatch: verifier log of the signed loader:\n%s\n",
+				vlog);
 		rep_fail(rep, "signed_loader_load", cat_from_load_errno(e), e,
 			 "BPF_PROG_LOAD of signed loader failed");
 		report_set_log(rep, vlog);
@@ -2979,7 +3234,7 @@ static int loader_ctx_alloc(struct signed_load *sl)
 	}
 	cx = xmalloc(ctx_sz);
 	if (!cx) {
-		pr_err("ctx alloc");
+		pr_err("upatch: cannot allocate the loader context");
 		rep_fail(rep, "payload_load", "unknown", ENOMEM,
 			 "ctx alloc failed");
 		return 1;
@@ -2996,7 +3251,6 @@ static int loader_ctx_alloc(struct signed_load *sl)
 	cx->log_buf = ptr_to_u64(sl->vlog);
 	sl->cx = cx;
 	sl->ctx_sz = ctx_sz;
-	sl->prog_desc_off = prog_desc_off;
 	return 0;
 }
 
@@ -3006,7 +3260,6 @@ static int loader_ctx_bind_policy_maps(struct signed_load *sl)
 	struct op_report *rep = sl->rep;
 	const struct upatch *u = sl->u;
 	struct loader_ctx *cx = sl->cx;
-	struct map_desc *md;
 
 	if (!u->signed_policy_labels)
 		return 0;
@@ -3038,12 +3291,9 @@ static int loader_ctx_bind_policy_maps(struct signed_load *sl)
 		close(policy_map_fd);
 		return 1;
 	}
-	md = (struct map_desc *)((__u8 *)cx + sizeof(*cx)) +
-		sl->shared_policy_map_idx;
-	md->map_fd = policy_map_fd;
-	md = (struct map_desc *)((__u8 *)cx + sizeof(*cx)) +
-		sl->shared_socket_policy_map_idx;
-	md->map_fd = socket_policy_map_fd;
+	cx->maps[sl->shared_policy_map_idx].map_fd = policy_map_fd;
+	cx->maps[sl->shared_socket_policy_map_idx].map_fd =
+		socket_policy_map_fd;
 	sl->policy_map_fd = policy_map_fd;
 	sl->socket_policy_map_fd = socket_policy_map_fd;
 	return 0;
@@ -3063,9 +3313,11 @@ static int loader_run(struct signed_load *sl)
 	if (ret) {
 		int err = errno;
 
-		pr_err("BPF_PROG_TEST_RUN: %s", strerror(err));
+		pr_err("upatch: BPF_PROG_TEST_RUN of the signed loader failed: %s",
+		       strerror(err));
 		if (vlog[0])
-			fprintf(stderr, "loader runtime log:\n%s\n", vlog);
+			fprintf(stderr, "upatch: runtime log of the signed loader:\n%s\n",
+				vlog);
 		rep_fail(rep, "payload_load", "verifier_rejected", err,
 			 "BPF_PROG_TEST_RUN failed");
 		report_set_log(rep, vlog);
@@ -3080,9 +3332,10 @@ static int loader_run(struct signed_load *sl)
 		 * The loader closed what it made before it failed; the
 		 * numbers left in the context name nothing of ours now.
 		 */
-		memset(cx + 1, 0, ctx_sz - sizeof(*cx));
-		pr_err("loader returned error: %d", (__s32)retval);
-		fprintf(stderr, "loader runtime log (len=%zu):\n%.4096s\n",
+		memset(cx->maps, 0, ctx_sz - sizeof(*cx));
+		pr_err("upatch: the signed loader returned %d",
+		       (__s32)retval);
+		fprintf(stderr, "upatch: runtime log of the signed loader, %zu bytes, the first 4096:\n%.4096s\n",
 			strnlen(vlog, VERIFIER_LOG_MAX), vlog);
 		rep_fail(rep, "payload_load", "verifier_rejected",
 			 -(__s32)retval, "inner loader returned error");
@@ -3092,10 +3345,97 @@ static int loader_run(struct signed_load *sl)
 		return 1;
 	}
 
-	pr_info("upatch load: loader ran, %u maps and %u programs",
-		u->hdr.nr_maps, u->hdr.nr_progs);
+	pr_info("upatch load: loader ran, %u map%s and %u program%s",
+		u->hdr.nr_maps, u->hdr.nr_maps == 1 ? "" : "s",
+		u->hdr.nr_progs, u->hdr.nr_progs == 1 ? "" : "s");
 	sl->retval = retval;
 	return 0;
+}
+
+/* The first usdt program's copy of the specs, NULL without one. */
+static const struct prog_spec *usdt_specs_of(const struct prog_spec *specs, __u32 nr_progs)
+{
+	__u32 i;
+
+	for (i = 0; i < nr_progs; i++)
+		if (kind_is_usdt(specs[i].kind))
+			return &specs[i];
+	return NULL;
+}
+
+/* The loader's descriptor of the map the kernel names name, or -ENOENT. */
+static int loader_map_by_name(const struct loader_ctx *cx, __u32 nr_maps, const char *name,
+			      struct bpf_map_info *info)
+{
+	const struct map_desc *md = (const void *)(cx + 1);
+	int found = -ENOENT;
+	__u32 i;
+
+	for (i = 0; i < nr_maps; i++) {
+		struct bpf_map_info mi = {};
+		__u32 len = sizeof(mi);
+
+		if (md[i].map_fd <= 0 || bpf_map_get_info_by_fd(md[i].map_fd, &mi, &len) ||
+		    strcmp(mi.name, name))
+			continue;
+		if (found >= 0)
+			return -EINVAL;
+		found = md[i].map_fd;
+		*info = mi;
+	}
+	return found;
+}
+
+static int usdt_specs_write(int map_fd, const struct prog_spec *spec)
+{
+	__u8 value[USDT_BPF_SPEC_SIZE];
+	__u32 i;
+	int ret;
+
+	for (i = 0; i < spec->nr_usdt_specs; i++) {
+		ret = usdt_spec_encode(&spec->usdt_specs[i], value);
+		if (ret)
+			return ret;
+		if (bpf_map_update_elem(map_fd, &i, value, BPF_ANY))
+			return -errno;
+	}
+	return bpf_map_freeze(map_fd) ? -errno : 0;
+}
+
+/*
+ * The signed specs of the usdt programs in libbpf's spec map, which the
+ * signed loader created empty, before any program is attached. The
+ * frozen map takes no other write, and the BPF programs none at all.
+ */
+static int usdt_specs_fill(const struct signed_load *sl)
+{
+	const struct prog_spec *spec = usdt_specs_of(sl->prog_specs, sl->u->hdr.nr_progs);
+	struct bpf_map_info info = {};
+	int map_fd;
+
+	if (!spec)
+		return 0;
+	map_fd = loader_map_by_name(sl->cx, sl->u->hdr.nr_maps, USDT_SPECS_MAP_NAME, &info);
+	if (map_fd < 0)
+		return map_fd == -ENOENT ? -EINVAL : map_fd;
+	if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(__u32) ||
+	    info.value_size != USDT_BPF_SPEC_SIZE || info.max_entries < spec->nr_usdt_specs ||
+	    !(info.map_flags & BPF_F_RDONLY_PROG))
+		return -EINVAL;
+	return usdt_specs_write(map_fd, spec);
+}
+
+static int usdt_prepare(const struct signed_load *sl)
+{
+	int ret = usdt_specs_fill(sl);
+
+	if (!ret)
+		return 0;
+	pr_err("upatch: the usdt spec map of '%s' cannot take its signed specs: %s",
+	       sl->upatch_name, strerror(-ret));
+	rep_fail(sl->rep, "link_create", "parser_rejected", -ret,
+		 "usdt spec map does not fit its specs");
+	return 1;
 }
 
 /*
@@ -3106,7 +3446,7 @@ static int upatch_attach(const struct signed_load *sl)
 {
 	int ret;
 
-	ret = attach_and_pin_progs(sl->cx, sl->prog_desc_off,
+	ret = attach_and_pin_progs(loader_progs(sl->cx, sl->u->hdr.nr_maps),
 				   sl->u->hdr.nr_progs, sl->upatch_name,
 				   sl->prog_specs);
 	if (!ret)
@@ -3134,30 +3474,42 @@ static int signed_load_run(struct signed_load *sl)
 	if (sl->verify_only)
 		return 0;
 #ifdef CONFIG_STOCK_KERNEL
-	if (loader_map_check(sl) || loader_ctx_alloc(sl) ||
-	    loader_ctx_bind_policy_maps(sl) || loader_run(sl) ||
-	    lsm_unsupported(sl) || upatch_attach(sl))
-		return 1;
-#else
-	if (loader_ctx_alloc(sl) || loader_ctx_bind_policy_maps(sl) ||
-	    loader_run(sl) || upatch_attach(sl))
+	if (loader_map_check(sl))
 		return 1;
 #endif
+	if (loader_ctx_alloc(sl) || loader_ctx_bind_policy_maps(sl) || loader_run(sl))
+		return 1;
+#ifdef CONFIG_STOCK_KERNEL
+	if (lsm_unsupported(sl))
+		return 1;
+#endif
+	if (usdt_prepare(sl) || upatch_attach(sl))
+		return 1;
 
-	pin_upatch_maps(sl->cx, u->hdr.nr_maps, sl->shared_policy_map_idx,
+	pin_upatch_maps(sl->cx->maps, u->hdr.nr_maps, sl->shared_policy_map_idx,
 			sl->shared_socket_policy_map_idx, sl->upatch_name);
 
-	/* After attach and pin, so the value records a loaded upatch. */
-	ret = set_pin_payload(sl->upatch_name, u->hdr.payload_sha256);
+	/*
+	 * After attach and pin, so the payload records a loaded upatch, and
+	 * the probed files and the uprobe path before it, so that it records
+	 * one whose files status can check and name.
+	 */
+	ret = set_pin_probed(sl->upatch_name, sl->prog_specs, u->hdr.nr_progs);
+	if (!ret)
+		ret = set_pin_uprobe_path(sl->upatch_name, sl->prog_specs,
+					  u->hdr.nr_progs);
+	if (!ret)
+		ret = set_pin_payload(sl->upatch_name, u->hdr.payload_sha256);
 	if (ret) {
 		rep_fail(sl->rep, "link_create", "unknown", ret,
-			 "cannot record the payload on the pin directory; the load was undone");
+			 "cannot record the payload, the probed files or the uprobe path on the pin directory; the load was undone");
 		return 1;
 	}
-	apply_policy_labels(u);
+	apply_policy_labels(u, sl->root_fd);
 
-	pr_audit("upatch load: %s loaded, %u programs, keyring %d",
-		 sl->upatch_name, u->hdr.nr_progs, (int)sl->serial);
+	pr_audit("upatch load: %s loaded, %u program%s, keyring %d",
+		 sl->upatch_name, u->hdr.nr_progs,
+		 u->hdr.nr_progs == 1 ? "" : "s", (int)sl->serial);
 	if (sl->rep)
 		sl->rep->loader_return = (__s32)sl->retval;
 	return 0;
@@ -3274,8 +3626,8 @@ static int runtime_apply(const struct upatch *u, const char *label,
 	int ret;
 
 	if (!verify_only && upatch_is_unload(u)) {
-		pr_err("upatch load: %s is an UNLOAD directive; "
-		       "use `shirudo upatch unload`", label);
+		pr_err("upatch load: %s is an unload directive; use `shirudo upatch unload`",
+		       label);
 		rep_fail(rep, "parse", "parser_rejected", 0,
 			 "is an UNLOAD directive");
 		return 1;
@@ -3320,13 +3672,16 @@ static int runtime_apply(const struct upatch *u, const char *label,
  * label names them in messages. A runtime upatch takes runtime_apply().
  */
 static int upatch_apply(struct upatch *u, const char *label, bool verify_only,
-			struct op_report *rep)
+			struct op_report *rep, int root_fd,
+			struct upatch_target_err *target_err)
 {
 	struct signed_load sl = {
 		.u				= u,
 		.label				= label,
 		.rep				= rep,
 		.verify_only			= verify_only,
+		.root_fd			= root_fd,
+		.target_err			= target_err,
 		.map_fd				= -1,
 		.prog_fd			= -1,
 		.policy_map_fd			= -1,
@@ -3349,35 +3704,30 @@ static int upatch_apply(struct upatch *u, const char *label, bool verify_only,
 	return ret;
 }
 
-static int __upatch_apply(const char *path, bool verify_only,
-			  struct op_report *rep)
+int upatch_restore(const char *path, int root_fd,
+		   struct upatch_target_err *target)
 {
 	struct upatch u;
 	int ret;
 
 	ret = upatch_open(path, &u);
 	if (ret) {
-		pr_err("open %s: %s", path, strerror(-ret));
-		rep_fail(rep, "parse", "parser_rejected", -ret,
-			 "cannot open .upatch");
+		pr_err("upatch: cannot open %s: %s",
+		       path, strerror(-ret));
 		return 1;
 	}
-	ret = upatch_apply(&u, path, verify_only, rep);
+	ret = upatch_apply(&u, path, false, NULL, root_fd, target);
 	upatch_close(&u);
 	return ret;
 }
 
-int upatch_restore(const char *path)
-{
-	return __upatch_apply(path, false, NULL);
-}
-
 #ifndef CONFIG_STOCK_KERNEL
-static int preflight_lsm_pin_failed(int err, struct op_report *rep)
+static int preflight_lsm_pin_failed(const char *op, int err,
+				    struct op_report *rep)
 {
 	const char *cat = cat_from_pin_errno(err);
 
-	pr_err("upatch: pre-flight refused (category: %s%s): open %s: %s", cat,
+	pr_err("%s: pre-flight refused (category: %s%s): open %s: %s", op, cat,
 	       err == ENOENT ? ", message: lsm_detached" : "", LSM_LINK_PIN,
 	       strerror(err));
 	rep_fail(rep, "pre_flight", cat, err, "cannot open the LSM link pin");
@@ -3390,7 +3740,7 @@ static int preflight_lsm_pin_failed(int err, struct op_report *rep)
  * advanced the register, a detached LSM or a missing anchor surface
  * here, without touching kernel state.
  */
-static int upatch_preflight(const char *expect_chain,
+static int upatch_preflight(const char *op, const char *expect_chain,
 			    struct op_report *rep)
 {
 	__u8 want[CHAIN_DIGEST_LEN], have[CHAIN_DIGEST_LEN];
@@ -3404,8 +3754,8 @@ static int upatch_preflight(const char *expect_chain,
 
 	ret = kernel_abi_check(abi_detail, sizeof(abi_detail));
 	if (ret) {
-		pr_err("upatch: pre-flight refused (category: "
-		       "kernel_abi_unsupported, message: %s)", abi_detail);
+		pr_err("%s: pre-flight refused (category: kernel_abi_unsupported, message: %s)",
+		       op, abi_detail);
 		rep_fail(rep, "pre_flight", "kernel_abi_unsupported",
 			 EOPNOTSUPP, abi_detail);
 		return ret;
@@ -3417,35 +3767,29 @@ static int upatch_preflight(const char *expect_chain,
 
 	fd = bpf_obj_get(LSM_LINK_PIN);
 	if (fd < 0)
-		return preflight_lsm_pin_failed(errno, rep);
+		return preflight_lsm_pin_failed(op, errno, rep);
 	close(fd);
 #endif
 
 	if (!expect_chain)
 		return 0;
 
-	if (hex_decode(expect_chain, want, sizeof(want))) {
-		pr_err("upatch load: --expect-chain must be %d hex chars",
-		       2 * CHAIN_DIGEST_LEN);
-		return -1;
-	}
+	/* The option parser took only this many hex digits. */
+	if (hex_decode(expect_chain, want, sizeof(want)))
+		return -EINVAL;
 	ret = chain_read(have);
-	if (ret == -ENODEV) {
-		pr_err("upatch load: pre-flight refused (category: tampered, "
-		       "message: chain_drift): register unreadable, cannot "
-		       "confirm --expect-chain");
-		return -1;
-	}
 	if (ret) {
-		pr_err("upatch load: chain read failed: %s", strerror(-ret));
+		pr_err("%s: pre-flight refused (category: tpm_error): cannot read the register to compare it with --expect-chain: %s",
+		       op, strerror(-ret));
+		rep_fail(rep, "pre_flight", "tpm_error", -ret,
+			 "cannot read the register");
 		return -1;
 	}
 	if (memneq_explicit(want, have, sizeof(want))) {
 		hex_encode(have, sizeof(have), have_hex);
-		pr_err("upatch load: pre-flight refused (category: tampered, "
-		       "message: chain_drift): live register %s is not the "
-		       "expected one; run status and pass the refreshed value",
-		       have_hex);
+		pr_err("%s: pre-flight refused (category: tampered, message: chain_drift): live register %s is not the expected one",
+		       op, have_hex);
+		rep_fail(rep, "pre_flight", "tampered", EPERM, "chain_drift");
 		return -1;
 	}
 	return 0;
@@ -3469,9 +3813,7 @@ static int eventlog_room(struct op_report *rep, const char *op)
 		return -1;
 	}
 	if (eventlog_would_exceed(cfg.eventlog_max_bytes)) {
-		pr_err("upatch %s: eventlog %s would exceed "
-		       "eventlog.max_bytes %llu; refused, nothing loaded or "
-		       "extended",
+		pr_err("upatch %s: eventlog %s would exceed eventlog.max_bytes %llu; refused, nothing loaded or extended",
 		       op, eventlog_path(), cfg.eventlog_max_bytes);
 		rep_fail(rep, "pre_flight", "eventlog_full", ENOSPC,
 			 "eventlog would exceed eventlog.max_bytes");
@@ -3484,16 +3826,14 @@ static int eventlog_room(struct op_report *rep, const char *op)
  * A caller built from other sources than this target makes every later
  * comparison meaningless, so the version check runs first.
  */
-static int version_gate(const char *expect_version_id, bool no_version_check,
-			struct op_report *rep, const char *op)
+static int version_gate(const char *expect_version_id, struct op_report *rep,
+			const char *op)
 {
-	if (no_version_check || !expect_version_id)
+	if (!expect_version_id)
 		return 0;
 	if (strcmp(expect_version_id, shirudo_version_id) != 0) {
-		pr_err("upatch %s: version mismatch, the operator expects %s "
-		       "and the target is %s; deploy a matching shirudo or pass "
-		       "--no-version-check", op, expect_version_id,
-		       shirudo_version_id);
+		pr_err("upatch %s: version mismatch, the operator expects %s and the target is %s; deploy a matching shirudo",
+		       op, expect_version_id, shirudo_version_id);
 		rep_fail(rep, "pre_flight", "version_mismatch", EPERM,
 			 "SHIRUDO_VERSION_ID mismatch (operator vs target)");
 		return -1;
@@ -3574,13 +3914,13 @@ static int upatch_chain_event_locked(__u32 payload_type, bool load,
 		return ret;
 	}
 	if (ret == -EACCES) {
-		pr_err("upatch %s: register is not the one init bound (category: tampered): not measured; the operator must reconcile",
+		pr_err("upatch %s: register is not the one init bound (category: tampered): not measured",
 		       op);
 		return ret;
 	}
 	/* A lost answer or a failed read back: the register may have moved. */
 	if (ret) {
-		pr_err("upatch %s: register extend failed (category: tpm_error): the TPM may have taken the event without its record; the operator must reconcile",
+		pr_err("upatch %s: register extend failed (category: tpm_error): the TPM may have taken the event without its record",
 		       op);
 		return ret;
 	}
@@ -3588,8 +3928,7 @@ static int upatch_chain_event_locked(__u32 payload_type, bool load,
 		*measured = true;
 	ret = eventlog_append(record);
 	if (ret) {
-		pr_err("upatch %s: eventlog append failed after the extend: "
-		       "register and log disagree; the operator must reconcile",
+		pr_err("upatch %s: eventlog append failed after the extend: register and log disagree",
 		       op);
 		return ret;
 	}
@@ -3680,7 +4019,8 @@ static int persist_upatch(const __u8 *buf, size_t len, const char *name)
 
 	ret = seal_mkdir_p(UPATCHES_DIR, 0700);
 	if (ret) {
-		pr_err("mkdir %s: %s", UPATCHES_DIR, strerror(-ret));
+		pr_err("upatch: cannot create %s: %s",
+		       UPATCHES_DIR, strerror(-ret));
 		return ret;
 	}
 	if (strsprintf(dst, sizeof(dst), "%s/%s.upatch", UPATCHES_DIR,
@@ -3690,27 +4030,27 @@ static int persist_upatch(const __u8 *buf, size_t len, const char *name)
 	return seal_write_file(dst, buf, len, 0644);
 }
 
+struct op_args {
+	const char	*file;
+	const char	*expect_chain;
+	const char	*expect_version_id;
+	const char	*report;
+	bool		skip_preflight;
+	bool		loaded_is_done;
+};
+
 /*
- * The options and the file of a load or an unload: 0 to go on, or the
- * status to exit with, 0 after help.
+ * The options and the file of a load or an unload into args, which the
+ * caller zeroed: 0 to go on, or the status to exit with, 0 after help.
  */
 static int parse_op_args(int argc, const char **argv, const char *verb,
-			 const struct help *help,
-			 const char **file, const char **expect_chain,
-			 const char **expect_version_id, bool *no_precheck,
-			 bool *no_version_check, const char **report)
+			 const struct help *help, struct op_args *args)
 {
 	__u8 want[CHAIN_DIGEST_LEN];
 	struct opt_parser p;
 	char command[16];
 	int opt;
 
-	*file = NULL;
-	*expect_chain = NULL;
-	*expect_version_id = NULL;
-	*no_precheck = false;
-	*no_version_check = false;
-	*report = NULL;
 	if (strsprintf(command, sizeof(command), "upatch %s", verb) < 0)
 		return EXIT_USAGE;
 	OPT_INIT(&p, command, upatch_op_opts, help, argc, argv, 1);
@@ -3722,27 +4062,21 @@ static int parse_op_args(int argc, const char **argv, const char *verb,
 					  2 * CHAIN_DIGEST_LEN);
 				return EXIT_USAGE;
 			}
-			*expect_chain = p.value;
+			args->expect_chain = p.value;
 			break;
 		case UPATCH_OP_EXPECT_VERSION_ID:
-			*expect_version_id = p.value;
-			break;
-		case UPATCH_OP_NO_PRECHECK:
-			*no_precheck = true;
-			break;
-		case UPATCH_OP_NO_VERSION_CHECK:
-			*no_version_check = true;
+			args->expect_version_id = p.value;
 			break;
 		case UPATCH_OP_REPORT:
-			*report = p.value;
+			args->report = p.value;
 			break;
 		case OPT_ARG:
-			if (*file) {
+			if (args->file) {
 				opt_usage(&p, "unexpected argument '%s'",
 					  p.value);
 				return EXIT_USAGE;
 			}
-			*file = p.value;
+			args->file = p.value;
 			break;
 		case OPT_DONE:
 			return OPT_DONE;
@@ -3750,8 +4084,9 @@ static int parse_op_args(int argc, const char **argv, const char *verb,
 			return EXIT_USAGE;
 		}
 	}
-	if (!*file) {
-		opt_usage(&p, "takes the .upatch file");
+	if (!args->file) {
+		opt_usage(&p, "takes %s", help == &upatch_load_help ?
+			  "<file>" : "<directive>");
 		return EXIT_USAGE;
 	}
 	return 0;
@@ -3788,23 +4123,6 @@ static int wipe_dir_flat(const char *dir)
 	return 0;
 }
 
-/*
- * 1 when the upatch has its pin directory, loaded or part way there, 0
- * when it has none, otherwise -errno: a pin directory that cannot be
- * looked at may hold a link, so it is never taken for none.
- */
-static int upatch_pinned(const char *name)
-{
-	char dir[PATH_MAX];
-	struct stat st;
-
-	if (upatch_pin_path(dir, sizeof(dir), name, NULL))
-		return -ENAMETOOLONG;
-	if (stat(dir, &st) == 0)
-		return 1;
-	return errno == ENOENT ? 0 : -errno;
-}
-
 /* Unlinking the link pin drops its last reference, which detaches. */
 static int remove_pin_dir(const char *name)
 {
@@ -3836,7 +4154,7 @@ static int remove_pin_dir(const char *name)
 	}
 #ifdef CONFIG_STOCK_KERNEL
 	ret = wipe_dir_flat(dir);
-	return ret ? ret : upatch_pin_payload_clear(name);
+	return ret ? ret : upatch_pin_records_clear(name);
 #else
 	return wipe_dir_flat(dir);
 #endif
@@ -3907,9 +4225,8 @@ static void unload_unmeasured(const char *name, __u32 type)
 	int ret = undo_load(name, type);
 
 	if (ret)
-		pr_err("upatch load: %s is loaded but not measured and could "
-		       "not be undone: %s; operator must reconcile", name,
-		       strerror(-ret));
+		pr_err("upatch load: %s is loaded but not measured and could not be undone: %s",
+		       name, strerror(-ret));
 	else
 		pr_err("upatch load: %s was not measured; the load was undone",
 		       name);
@@ -3918,10 +4235,10 @@ static void unload_unmeasured(const char *name, __u32 type)
 /* The rest are still undone when one fails; *ctx keeps the first error. */
 static int undo_unmeasured_pin(const char *name, void *ctx)
 {
-	int *failed = ctx, ret = undo_load(name, UPATCH_TYPE_BPF);
+	int *failed = ctx, ret = undo_load(name, UPATCH_TYPE_SIGNED_BPF);
 
 	if (ret) {
-		pr_err("upatch: %s is pinned without a record of this boot and could not be undone: %s; operator must reconcile",
+		pr_err("upatch: %s is pinned without a record of this boot and could not be undone: %s",
 		       name, strerror(-ret));
 		if (!*failed)
 			*failed = ret;
@@ -3940,7 +4257,7 @@ static int undo_unmeasured_archive(const char *name, const char *path,
 	if (unlink(path) != 0 && errno != ENOENT)
 		ret = -errno;
 	if (ret) {
-		pr_err("upatch: %s is archived without a record of its load and could not be removed: %s; operator must reconcile",
+		pr_err("upatch: %s is archived without a record of its load and could not be removed: %s",
 		       name, strerror(-ret));
 		if (!*failed)
 			*failed = ret;
@@ -3964,11 +4281,17 @@ static int undo_unmeasured_archive(const char *name, const char *path,
  * under one name, and its own record would not tell the two apart. The
  * records count only as the register vouches for them: the eventlog and
  * the boot ID are paths root can bind over in a namespace of its own.
+ *
+ * A load names the upatch it is about to record, and is refused when the
+ * records hold as many names as their readers take: one more would fail
+ * this pass for every later load and unload, and boot restore with it.
  */
-static int undo_unmeasured(struct op_report *rep, const char *op)
+static int undo_unmeasured(struct op_report *rep, const char *op,
+			   const char *load)
 {
 	struct measured_set *set;
 	int failed = 0, ret;
+	bool full;
 
 	ret = measured_set_boot(&set);
 	if (ret == -EBADMSG) {
@@ -3989,9 +4312,17 @@ static int undo_unmeasured(struct op_report *rep, const char *op)
 	if (ret >= 0)
 		ret = measured_unmeasured_archives(set, undo_unmeasured_archive,
 						   &failed);
+	full = load && !measured_room(set, load);
 	measured_set_free(set);
 	if (ret >= 0)
 		ret = failed;
+	if (!ret && full) {
+		pr_err("upatch %s: %d upatches are loaded, the most a target holds; refused, nothing loaded or extended",
+		       op, MEASURED_MAX);
+		rep_fail(rep, "pre_flight", "upatches_full", ENOSPC,
+			 "the most upatches a target holds are loaded");
+		return -ENOSPC;
+	}
 	if (!ret) {
 		runtime_env_sync(op);
 		return 0;
@@ -4003,18 +4334,21 @@ static int undo_unmeasured(struct op_report *rep, const char *op)
 	return ret;
 }
 
-struct load_args {
-	const char	*file;
-	const char	*expect_chain;
-	const char	*expect_version_id;
-	const char	*report;
-	bool		no_precheck;
-	bool		no_version_check;
-	bool		loaded_is_done;
-};
+/*
+ * The mark of a upatch boot restore left out goes once it is loaded
+ * again, or once its signer's directive says that it is to stay unloaded.
+ */
+static void unrestored_forget(const char *op, const char *name)
+{
+	int ret = upatch_unrestored_clear(name);
+
+	if (ret)
+		pr_warn("upatch %s: cannot remove the mark boot restore left for %s: %s",
+			op, name, strerror(-ret));
+}
 
 /* fd, when it is one, is the file to read; args->file then only names it. */
-static int upatch_load(const struct load_args *args, int fd)
+static int upatch_load(const struct op_args *args, int fd)
 {
 	const char *file = args->file, *report = args->report;
 	char name[UPATCH_NAME_MAX + 1] = {};
@@ -4028,11 +4362,17 @@ static int upatch_load(const struct load_args *args, int fd)
 
 	rep.path = file;
 
-	if (version_gate(args->expect_version_id, args->no_version_check, &rep,
-			 "load") != 0)
+	if (version_gate(args->expect_version_id, &rep, "load") != 0)
 		goto done;
 
 	err = read_upatch(file, fd, &buf, &len, &u);
+	if (err == -ENOEXEC) {
+		pr_err("upatch load: %s is an unsigned BPF object from `shirudo build --bpf`; shirudo loads only signed upatches",
+		       file);
+		rep_fail(&rep, "parse", "parser_rejected", ENOEXEC,
+			 "unsigned BPF object");
+		goto done;
+	}
 	if (err) {
 		pr_err("upatch load: read %s: %s", file, strerror(-err));
 		rep_fail(&rep, "parse", "parser_rejected", -err,
@@ -4043,11 +4383,22 @@ static int upatch_load(const struct load_args *args, int fd)
 	memcpy(payload, u.hdr.payload_sha256, sizeof(payload));
 	hex_encode(payload, sizeof(payload), rep.payload_hex);
 	rep.name = name;
+	if (upatch_is_unload(&u)) {
+		pr_err("upatch load: %s is an unload directive; use `shirudo upatch unload`",
+		       file);
+		rep_fail(&rep, "parse", "parser_rejected", 0,
+			 "is an UNLOAD directive");
+		goto done;
+	}
+	if (!upatch_name_valid(name)) {
+		pr_err("upatch load: refusing unsafe upatch name '%s'", name);
+		rep_fail(&rep, "parse", "parser_rejected", 0,
+			 "unsafe upatch name");
+		goto done;
+	}
 
-	if (args->no_precheck) {
-		pr_warn("upatch load: --no-precheck, pre-flight state check "
-			"skipped");
-	} else if (upatch_preflight(args->expect_chain, &rep) != 0) {
+	if (!args->skip_preflight &&
+	    upatch_preflight("upatch load", args->expect_chain, &rep) != 0) {
 		if (!rep.category)
 			rep_fail(&rep, "pre_flight", "tampered", EPERM,
 				 "pre-flight check failed");
@@ -4056,22 +4407,15 @@ static int upatch_load(const struct load_args *args, int fd)
 
 	if (eventlog_room(&rep, "load") != 0)
 		goto done;
-	if (!upatch_name_valid(name)) {
-		pr_err("upatch load: refusing unsafe upatch name '%s'", name);
-		rep_fail(&rep, "parse", "parser_rejected", 0,
-			 "unsafe upatch name");
-		goto done;
-	}
 	lock = eventlog_lock();
 	if (lock < 0) {
-		pr_err("upatch load: cannot take the register lock: %s "
-		       "(category: tpm_error); nothing loaded",
+		pr_err("upatch load: cannot take the register lock: %s (category: tpm_error); nothing loaded",
 		       strerror(-lock));
 		rep_fail(&rep, "tpm_extend", "tpm_error", -lock,
 			 "cannot take the register lock");
 		goto done;
 	}
-	if (undo_unmeasured(&rep, "load"))
+	if (undo_unmeasured(&rep, "load", name))
 		goto done;
 	/*
 	 * Past the undo pass a payload on the pins is a load this boot's
@@ -4106,12 +4450,12 @@ static int upatch_load(const struct load_args *args, int fd)
 		goto done;
 	}
 
-	if (upatch_apply(&u, file, false, &rep) != 0)
+	if (upatch_apply(&u, file, false, &rep, -1, NULL) != 0)
 		goto done;
 
 	/*
 	 * Persist before measuring: the archive is the intent boot restore
-	 * replays, and an event for an upatch that will not survive a reboot
+	 * replays, and an event for a upatch that will not survive a reboot
 	 * would drift from it. A load whose archive copy fails, a file system
 	 * root filled say, or one the register then refuses to take is
 	 * undone, pins and archive, so that no upatch runs unmeasured; a
@@ -4121,8 +4465,8 @@ static int upatch_load(const struct load_args *args, int fd)
 	 */
 	err = persist_upatch(buf, len, name);
 	if (err) {
-		pr_err("upatch load: loaded but not archived under %s: %s; "
-		       "not measured", UPATCHES_DIR, strerror(-err));
+		pr_err("upatch load: loaded but not archived under %s: %s; not measured",
+		       UPATCHES_DIR, strerror(-err));
 		unload_unmeasured(name, u.hdr.type);
 		rep_fail(&rep, "persist", "unknown", -err,
 			 "persist failed; the load was undone");
@@ -4143,6 +4487,7 @@ static int upatch_load(const struct load_args *args, int fd)
 	}
 	if (upatch_type_runtime(u.hdr.type))
 		runtime_env_sync("load");
+	unrestored_forget("load", name);
 	rep.ok = true;
 	rep.phase = "done";
 	rep.tpm_present = rep.chain_after[0] != '\0';
@@ -4162,16 +4507,15 @@ done:
 
 static int cmd_upatch_load(int argc, const char **argv)
 {
-	struct load_args args = {};
+	struct op_args args = {};
 	int err;
 
-	err = parse_op_args(argc, argv, "load", &upatch_load_help,
-			    &args.file, &args.expect_chain,
-			    &args.expect_version_id, &args.no_precheck,
-			    &args.no_version_check, &args.report);
+	err = parse_op_args(argc, argv, "load", &upatch_load_help, &args);
 	if (err)
 		return err == OPT_DONE ? 0 : err;
-	return upatch_load(&args, -1);
+	err = upatch_load(&args, -1);
+	/* Only the tree sync tells a missing target apart; 2 is a usage error. */
+	return err == UPATCH_INSTALL_TARGET_MISSING ? 1 : err;
 }
 
 /*
@@ -4205,9 +4549,8 @@ static int runtime_unload_locked(const char *name, __u32 dtype,
 			err = -ESTALE;
 	}
 	if (err) {
-		pr_err("upatch unload: payload_mismatch, %s is not the %s "
-		       "upatch the directive expects; refused", persisted,
-		       runtime_type_display(dtype));
+		pr_err("upatch unload: refused (category: payload_mismatch): %s is not the %s upatch the directive expects",
+		       persisted, runtime_type_display(dtype));
 		rep_fail(rep, "pin", "payload_mismatch",
 			 err == -ESTALE ? EPERM : -err,
 			 "archived payload does not match directive");
@@ -4239,27 +4582,22 @@ static int runtime_unload_locked(const char *name, __u32 dtype,
 	return 0;
 }
 
-static int cmd_upatch_unload(int argc, const char **argv, int fd)
+/* fd, when it is one, is the file to read; args->file then only names it. */
+static int upatch_unload(const struct op_args *args, int fd)
 {
-	const char *file, *expect_chain, *expect_version_id, *report;
+	const char *file = args->file, *report = args->report;
 	struct op_report rep = { .op = "upatch_unload", .phase = "done" };
 	__u8 payload[UPATCH_PAYLOAD_HASH_LEN] = {};
 	char name[UPATCH_NAME_MAX + 1] = {};
-	bool no_precheck, no_version_check;
 	int err, lock = -1, pinned, ret = 1;
 	char persisted[PATH_MAX];
 	struct upatch u = {};
 	__u8 *buf = NULL;
 	size_t len = 0;
 
-	err = parse_op_args(argc, argv, "unload", &upatch_unload_help,
-			    &file, &expect_chain, &expect_version_id,
-			    &no_precheck, &no_version_check, &report);
-	if (err)
-		return err == OPT_DONE ? 0 : err;
 	rep.path = file;
 
-	if (version_gate(expect_version_id, no_version_check, &rep, "unload") != 0)
+	if (version_gate(args->expect_version_id, &rep, "unload") != 0)
 		goto done;
 
 	/*
@@ -4275,8 +4613,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 		goto done;
 	}
 	if (!upatch_is_unload(&u)) {
-		pr_err("upatch unload: %s is a LOAD upatch; use "
-		       "`shirudo upatch load`", file);
+		pr_err("upatch unload: %s is a load upatch, not an unload directive; use `shirudo upatch load`",
+		       file);
 		rep_fail(&rep, "parse", "parser_rejected", 0,
 			 "is a LOAD upatch");
 		goto done;
@@ -4287,9 +4625,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 	 * since status and the package tooling read it.
 	 */
 	if (!upatch_name_signed(&u) || !upatch_signed_unload_payload(&u)) {
-		pr_err("upatch unload: the target of %s is not "
-		       "signature-covered or differs from the header; rebuild "
-		       "the directive", rep.path);
+		pr_err("upatch unload: the target of %s is not signature-covered or differs from the header; rebuild the directive",
+		       rep.path);
 		rep_fail(&rep, "parse", "parser_rejected", 0,
 			 "directive target not signed");
 		goto done;
@@ -4309,10 +4646,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 		       UPATCHES_DIR, name) < 0)
 		goto done;
 
-	if (no_precheck) {
-		pr_warn("upatch unload: --no-precheck, pre-flight state check "
-			"skipped");
-	} else if (upatch_preflight(expect_chain, &rep) != 0) {
+	if (!args->skip_preflight &&
+	    upatch_preflight("upatch unload", args->expect_chain, &rep) != 0) {
 		if (!rep.category)
 			rep_fail(&rep, "pre_flight", "tampered", EPERM,
 				 "pre-flight check failed");
@@ -4324,17 +4659,16 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 
 	lock = eventlog_lock();
 	if (lock < 0) {
-		pr_err("upatch unload: cannot take the register lock: %s "
-		       "(category: tpm_error); nothing detached",
+		pr_err("upatch unload: cannot take the register lock: %s (category: tpm_error); nothing detached",
 		       strerror(-lock));
 		rep_fail(&rep, "tpm_extend", "tpm_error", -lock,
 			 "cannot take the register lock");
 		goto done;
 	}
-	if (undo_unmeasured(&rep, "unload"))
+	if (undo_unmeasured(&rep, "unload", NULL))
 		goto done;
 	/* A bad signature fails here, before anything is removed. */
-	if (upatch_apply(&u, file, true, &rep) != 0) {
+	if (upatch_apply(&u, file, true, &rep, -1, NULL) != 0) {
 		pr_err("upatch unload: signature verification failed; refusing");
 		goto done;
 	}
@@ -4357,9 +4691,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 		xrc = upatch_pin_payload(name, live);
 		if (xrc == 0) {
 			if (memneq_explicit(live, payload, sizeof(payload))) {
-				pr_err("upatch unload: payload_mismatch, the "
-				       "upatch loaded under '%s' is not what the "
-				       "directive expects; refused", name);
+				pr_err("upatch unload: refused (category: payload_mismatch): the upatch loaded under '%s' is not what the directive expects",
+				       name);
 				rep_fail(&rep, "pin", "payload_mismatch", EPERM,
 					 "loaded payload does not match directive");
 				goto done;
@@ -4367,9 +4700,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 			pr_info("upatch unload: %s carries the directive's payload",
 				name);
 		} else if (xrc != -ENOENT) {
-			pr_err("upatch unload: cannot read the payload "
-			       "recorded for '%s': %s; refusing", name,
-			       strerror(-xrc));
+			pr_err("upatch unload: cannot read the payload recorded for '%s': %s; refusing",
+			       name, strerror(-xrc));
 			rep_fail(&rep, "pin", "payload_mismatch", -xrc,
 				 "payload xattr unreadable");
 			goto done;
@@ -4383,8 +4715,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 	 */
 	pinned = upatch_pinned(name);
 	if (pinned < 0) {
-		pr_err("upatch unload: cannot look at the pins of %s: %s; "
-		       "nothing detached", name, strerror(-pinned));
+		pr_err("upatch unload: cannot look at the pins of %s: %s; nothing detached",
+		       name, strerror(-pinned));
 		rep_fail(&rep, "pin", "unknown", -pinned,
 			 "pin directory unreadable");
 		goto done;
@@ -4395,7 +4727,7 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 		err = upatch_archive_verify(name, payload, &archived);
 		if (!err) {
 			/* Only its own signed directive unloads a runtime upatch. */
-			if (archived.hdr.type != UPATCH_TYPE_BPF)
+			if (archived.hdr.type != UPATCH_TYPE_SIGNED_BPF)
 				err = -ESTALE;
 			upatch_close(&archived);
 		}
@@ -4404,16 +4736,15 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 				pr_warn("upatch unload: could not remove %s: %s",
 					persisted, strerror(errno));
 		} else if (err != -ESTALE || !access(persisted, F_OK)) {
-			pr_err("upatch unload: payload_mismatch, %s is not the "
-			       "upatch the directive expects; it stays",
+			pr_err("upatch unload: refused (category: payload_mismatch): %s is not the upatch the directive expects, and stays",
 			       persisted);
 			rep_fail(&rep, "pin", "payload_mismatch",
 				 err == -ESTALE ? EPERM : -err,
 				 "archived payload does not match directive");
 			goto done;
 		}
-		pr_info("upatch unload: %s already unloaded (no pin)", name);
-		pr_audit("upatch unload: name=%s already_unloaded", name);
+		unrestored_forget("unload", name);
+		pr_audit("upatch unload: %s already unloaded (no pin)", name);
 		rep.ok = true;
 		rep.phase = "done";
 		rep.category = "already_unloaded";
@@ -4429,8 +4760,9 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 	 * fails after the event leaves a shield the register says is gone,
 	 * which the next status reports and the operator can repeat.
 	 */
-	err = upatch_chain_event_locked(UPATCH_TYPE_BPF, false, "unload", name,
-					payload, NULL, rep.chain_after, NULL);
+	err = upatch_chain_event_locked(UPATCH_TYPE_SIGNED_BPF, false, "unload",
+					name, payload, NULL, rep.chain_after,
+					NULL);
 	if (err) {
 		rep_fail(&rep, "tpm_extend", chain_event_category(err, false),
 			 err, "chain extend failed; nothing detached");
@@ -4439,8 +4771,8 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 
 	err = remove_pin_dir(name);
 	if (err) {
-		pr_err("upatch unload: measured, but failed to remove the pin "
-		       "for %s: %s; repeat the unload", name, strerror(-err));
+		pr_err("upatch unload: measured, but failed to remove the pin for %s: %s; repeat the unload",
+		       name, strerror(-err));
 		rep_fail(&rep, "pin", "detach_failed", -err,
 			 "pin removal failed after the event was measured");
 		goto done;
@@ -4457,20 +4789,29 @@ static int cmd_upatch_unload(int argc, const char **argv, int fd)
 done:
 	eventlog_unlock(lock);
 	if (ret != 0)
-		pr_err("upatch unload failed: name=%s phase=%s category=%s "
-		       "err=%d (%s) message=%s",
-		       name[0] ? name : "(unknown)",
-		       rep.phase ? rep.phase : "(unknown)",
-		       rep.category ? rep.category : "(unknown)",
-		       rep.err,
-		       rep.err ? strerror(rep.err) : "none",
-		       rep.message[0] ? rep.message : "(none)");
+		pr_err("upatch unload: %s was not unloaded (phase: %s, category: %s): %s",
+		       name[0] ? name : "the directive's upatch",
+		       rep.phase ? rep.phase : "?",
+		       rep.category ? rep.category : "unknown",
+		       rep.message[0] ? rep.message :
+		       rep.err ? strerror(rep.err) : "?");
 	upatch_close(&u);
 	xfree(buf, len + 1);
 	if (report)
 		report_emit(report, &rep);
 	report_free(&rep);
 	return ret;
+}
+
+static int cmd_upatch_unload(int argc, const char **argv)
+{
+	struct op_args args = {};
+	int err;
+
+	err = parse_op_args(argc, argv, "unload", &upatch_unload_help, &args);
+	if (err)
+		return err == OPT_DONE ? 0 : err;
+	return upatch_unload(&args, -1);
 }
 
 /*
@@ -4571,6 +4912,51 @@ static int purge_no_signer(const char *name, int err)
 	return UPATCH_PURGE_NO_SIGNER;
 }
 
+/*
+ * Take name away under the register lock: detach it when it is loaded,
+ * then remove its archive. 1 when it detached something. op names what
+ * takes it away in the messages, "purge" or "leave".
+ */
+static int purge_remove_locked(const char *op, const char *name, __u32 type,
+			       const __u8 *payload, bool loaded,
+			       const char *reason)
+{
+	char persisted[PATH_MAX];
+	int ret;
+
+	if (strsprintf(persisted, sizeof(persisted), "%s/%s.upatch",
+		       UPATCHES_DIR, name) < 0)
+		return -ENAMETOOLONG;
+	/* As for unload: the event first, then the detach it describes. */
+	if (loaded) {
+		ret = upatch_chain_event_locked(type, false, op, name,
+						payload, reason, NULL, NULL);
+		if (ret)
+			return ret;
+		ret = upatch_type_runtime(type) ?
+		      runtime_agent_retire(type, name) : remove_pin_dir(name);
+		if (ret) {
+			pr_err("upatch %s: measured, but failed to remove %s: %s",
+			       op, name, strerror(-ret));
+			return ret;
+		}
+	}
+	if (unlink(persisted) != 0 && errno != ENOENT) {
+		pr_err("upatch %s: could not remove %s: %s", op, persisted,
+		       strerror(errno));
+		return -errno;
+	}
+	if (upatch_type_runtime(type))
+		runtime_env_sync(op);
+	if (loaded)
+		pr_audit("upatch %s: %s detached and its archive removed (reason: %s)",
+			 op, name, reason);
+	else
+		pr_audit("upatch %s: %s archive removed (reason: %s)", op, name,
+			 reason);
+	return loaded ? 1 : 0;
+}
+
 static int upatch_purge_locked(const char *name, const struct cert *signer,
 			       const char *reason)
 {
@@ -4596,34 +4982,11 @@ static int upatch_purge_locked(const char *name, const struct cert *signer,
 		return purge_no_signer(name, ret);
 	if (ret != 1)
 		return UPATCH_PURGE_OTHER_SIGNER;
-
-	/* As for unload: the event first, then the detach it describes. */
 	loaded = purge_is_loaded(name, type);
 	if (loaded < 0)
 		return loaded;
-	if (loaded) {
-		ret = upatch_chain_event_locked(type, false, "purge", name,
-						payload, reason, NULL, NULL);
-		if (ret)
-			return ret;
-		ret = upatch_type_runtime(type) ?
-		      runtime_agent_retire(type, name) : remove_pin_dir(name);
-		if (ret) {
-			pr_err("upatch purge: measured, but failed to remove "
-			       "%s: %s", name, strerror(-ret));
-			return ret;
-		}
-	}
-	if (unlink(persisted) != 0 && errno != ENOENT) {
-		pr_err("upatch purge: could not remove %s: %s", persisted,
-		       strerror(errno));
-		return -errno;
-	}
-	if (upatch_type_runtime(type))
-		runtime_env_sync("purge");
-	pr_audit("upatch purge: name=%s reason=%s %s", name, reason,
-		 loaded ? "detached" : "archive_only");
-	return loaded ? 1 : 0;
+	return purge_remove_locked("purge", name, type, payload, loaded,
+				   reason);
 }
 
 /*
@@ -4642,12 +5005,43 @@ int upatch_purge(const char *name, const struct cert *signer,
 		return -EINVAL;
 	lock = eventlog_lock();
 	if (lock < 0) {
-		pr_err("upatch purge: cannot take the register lock: %s "
-		       "(category: tpm_error); nothing measured or detached",
+		pr_err("upatch purge: cannot take the register lock: %s (category: tpm_error); nothing measured or detached",
 		       strerror(-lock));
 		return lock;
 	}
 	ret = upatch_purge_locked(name, signer, reason);
+	eventlog_unlock(lock);
+	return ret;
+}
+
+int upatch_leave(const char *name, __u32 type,
+		 const __u8 payload[UPATCH_PAYLOAD_HASH_LEN])
+{
+	bool loaded = false;
+	int lock, ret;
+
+	if (!upatch_name_valid(name))
+		return -EINVAL;
+	lock = eventlog_lock();
+	if (lock < 0) {
+		pr_err("upatch leave: cannot take the register lock: %s (category: tpm_error); nothing measured or detached",
+		       strerror(-lock));
+		return lock;
+	}
+	ret = undo_unmeasured(NULL, "leave", NULL);
+	if (!ret) {
+		ret = upatch_loaded_as(name, type, payload);
+		loaded = ret == 1;
+	}
+	/*
+	 * An archive the eventlog records as loaded comes back at the next
+	 * boot, on a node that has left the tree by then.
+	 */
+	if (!ret)
+		ret = upatch_archived_as(name, payload);
+	if (ret == 1)
+		ret = purge_remove_locked("leave", name, type, payload, loaded,
+					  "tree_leave");
 	eventlog_unlock(lock);
 	return ret;
 }
@@ -4658,9 +5052,9 @@ int upatch_purge(const char *name, const struct cert *signer,
  */
 int upatch_install_fd(const char *path, int fd)
 {
-	const struct load_args args = {
+	const struct op_args args = {
 		.file		= path,
-		.no_precheck	= true,
+		.skip_preflight	= true,
 		.loaded_is_done	= true,
 	};
 
@@ -4674,9 +5068,12 @@ int upatch_install(const char *path)
 
 int upatch_remove_fd(const char *path, int fd)
 {
-	const char *argv[] = { "unload", "--no-precheck", path };
+	const struct op_args args = {
+		.file		= path,
+		.skip_preflight	= true,
+	};
 
-	return cmd_upatch_unload(3, argv, fd);
+	return upatch_unload(&args, fd);
 }
 
 int upatch_remove(const char *path)
@@ -4796,30 +5193,91 @@ static void emit_line_info_json(struct json_emit *e,
 	json_arr_close(e);
 }
 
-static int append_one_map_json(const char *path,
-			       const struct map_view *v)
+/*
+ * What a map shows, printed or as JSON: what its signed decoder returns,
+ * in *doc, or the map as read, *doc NULL, when it has none or raw asks
+ * for that.
+ */
+static int map_decode(const struct map_view *v, bool raw, char **doc,
+		      size_t *len, size_t *alloc)
 {
-	char *decoded = NULL;
-	size_t decoded_len = 0, decoded_alloc;
 	int ret;
 
-	ret = upatch_decode_map_json(v, &decoded, &decoded_len);
-	if (ret == 0) {
-		decoded_alloc = decoded_len + 1;
-		while (decoded_len && (decoded[decoded_len - 1] == '\n' ||
-				       decoded[decoded_len - 1] == '\r'))
-			decoded_len--;
-		ret = emit_json_record(path, decoded, decoded_len);
-		xfree(decoded, decoded_alloc);
+	*doc = NULL;
+	*len = 0;
+	*alloc = 0;
+	if (raw)
+		return 0;
+	ret = upatch_decode_map_json(v, doc, len);
+	if (ret == -ENODATA)
+		return 0;
+	if (ret)
 		return ret;
+	*alloc = *len + 1;
+	while (*len && ((*doc)[*len - 1] == '\n' || (*doc)[*len - 1] == '\r'))
+		(*len)--;
+	return 0;
+}
+
+static int emit_map_json(const char *path, const struct map_view *v,
+			 const char *doc, size_t len)
+{
+	struct json_emit e = { .max = JSON_MAX_BYTES };
+	int ret;
+
+	if (doc)
+		return emit_json_record(path, doc, len);
+	/* A line of its own says what it is and where it comes from. */
+	json_obj_open(&e);
+	json_kv_int(&e, "schema", 1);
+	json_kv_string(&e, "upatch", v->upatch);
+	upatch_maps_emit_json_fields(&e, v);
+	json_obj_close(&e);
+	ret = e.err ? e.err : emit_json_record(path, e.buf, e.len);
+	xfree(e.buf, e.cap);
+	return ret;
+}
+
+static int show_one_map(const char *upatch, const char *map,
+			const struct map_view *v, bool raw, bool json_output,
+			const char *json_path)
+{
+	size_t len, alloc;
+	char *doc;
+	int err, ret = 0;
+
+	err = map_decode(v, raw, &doc, &len, &alloc);
+	if (err) {
+		pr_err("upatch map: cannot decode %s/%s: %s", upatch, map,
+		       strerror(-err));
+		return 1;
 	}
+	if (json_output) {
+		err = emit_map_json(json_path, v, doc, len);
+		if (err && json_path) {
+			pr_err("upatch map: append JSON to %s: %s", json_path,
+			       strerror(-err));
+			ret = 1;
+		} else if (err) {
+			pr_err("upatch map: print JSON: %s", strerror(-err));
+			ret = 1;
+		}
+	} else {
+		if (doc)
+			ret = upatch_maps_print_decoded(v, doc, len) ? 1 : 0;
+		else
+			upatch_maps_print_detail(v);
+		if (ferror(stdout))
+			ret = 1;
+	}
+	xfree(doc, alloc);
 	return ret;
 }
 
 static int export_one_map(const char *upatch, const char *map,
 			  bool json_output, const char *json_path, bool otel,
 			  const struct otel_opts *otel_opts,
-			  bool show_full, bool peek, bool print_detail)
+			  bool show_full, bool peek, bool raw)
 {
 	struct map_view v = {};
 	__u32 cap = (show_full || json_output || otel) ? 0 :
@@ -4828,28 +5286,18 @@ static int export_one_map(const char *upatch, const char *map,
 
 	err = upatch_maps_read(upatch, map, cap,
 			       peek ? MAP_READ_PEEK : 0, &v);
-	if (err) {
-		pr_err("upatch map: read %s/%s: %s", upatch, map,
+	if (err == -ENOENT)
+		pr_err("upatch map: %s has no map %s", upatch, map);
+	else if (err)
+		pr_err("upatch map: cannot read %s/%s: %s", upatch, map,
 		       strerror(-err));
+	if (err) {
 		map_view_free(&v);
 		return 1;
 	}
-	if (json_output) {
-		err = append_one_map_json(json_path, &v);
-		if (err) {
-			if (err == -ENODATA)
-				pr_err("upatch map: %s/%s has no decoder, and "
-				       "--json writes what a decoder returns",
-				       upatch, map);
-			else if (json_path)
-				pr_err("upatch map: append JSON to %s: %s",
-				       json_path, strerror(-err));
-			else
-				pr_err("upatch map: print JSON: %s",
-				       strerror(-err));
-			ret = 1;
-		}
-	}
+	if (json_output || !otel)
+		ret = show_one_map(upatch, map, &v, raw, json_output,
+				   json_path);
 	if (otel) {
 		__u32 decoder_signal;
 
@@ -4866,29 +5314,63 @@ static int export_one_map(const char *upatch, const char *map,
 			ret = 1;
 		}
 	}
-	if (print_detail) {
-		upatch_maps_print_detail(&v);
-		if (ferror(stdout))
-			ret = 1;
-	}
 	map_view_free(&v);
 	return ret;
+}
+
+/*
+ * An OTLP export takes the map_export settings, and the tenant token
+ * when tenant.token_file names one.
+ */
+static int map_export_settings(const struct config *cfg,
+			       char token[TENANT_TOKEN_SIZE],
+			       struct otel_opts *opts)
+{
+	if (cfg->map_export_otel_endpoint[0])
+		opts->endpoint = cfg->map_export_otel_endpoint;
+	opts->allow_insecure = cfg->map_export_otel_insecure;
+	opts->retries = cfg->map_export_otel_retries;
+	opts->log_record_max_bytes = cfg->map_export_log_record_max_bytes;
+	opts->otlp_max_bytes = cfg->map_export_otlp_max_bytes;
+	if (cfg->map_export_s3_uri[0])
+		opts->s3_uri = cfg->map_export_s3_uri;
+	if (otel_tenant_token_load(cfg, "upatch map", token))
+		return 1;
+	opts->tenant_token = token[0] ? token : NULL;
+	return 0;
+}
+
+static int map_export_config_load(struct config *cfg)
+{
+	int err = config_load(cfg);
+
+	if (err) {
+		pr_err("upatch map: load export configuration: %s",
+		       strerror(-err));
+		return 1;
+	}
+	if (!cfg->map_export_valid) {
+		pr_err("upatch map: invalid map_export configuration");
+		return 1;
+	}
+	return 0;
 }
 
 static int cmd_upatch_map(int argc, const char **argv)
 {
 	struct config export_cfg __cleanup(config_clear) = {};
+	char tenant_token[TENANT_TOKEN_SIZE] __sensitive
+		__cleanup(otel_tenant_token_wipe) = {};
 	struct map_summary *list = NULL;
 	struct otel_opts otel_opts = {
 		.retries = 3,
 	};
 	const char *upatch = NULL, *map = NULL, *json_path = NULL;
 	bool all = false, json_output = false, show_full = false;
-	bool otel = false, peek = false;
+	bool otel = false, peek = false, raw = false;
 	struct opt_parser p;
 	int ret = 0, opt;
 	size_t n = 0;
-	__u64 retries;
 
 	OPT_INIT(&p, "upatch map", upatch_map_opts, &upatch_map_help, argc,
 		 argv, 1);
@@ -4907,29 +5389,11 @@ static int cmd_upatch_map(int argc, const char **argv)
 		case UPATCH_MAP_PEEK:
 			peek = true;
 			break;
+		case UPATCH_MAP_RAW:
+			raw = true;
+			break;
 		case UPATCH_MAP_OTEL:
 			otel = true;
-			break;
-		case UPATCH_MAP_OTEL_ENDPOINT:
-			otel_opts.endpoint = p.value;
-			break;
-		case UPATCH_MAP_TENANT_ID:
-			if (!tenant_id_valid(p.value)) {
-				opt_usage(&p, "--tenant-id takes 1..128 characters using A-Z, a-z, 0-9, '.', '_', or '-'");
-				return EXIT_USAGE;
-			}
-			otel_opts.tenant_id = p.value;
-			break;
-		case UPATCH_MAP_OTEL_INSECURE:
-			otel_opts.allow_insecure = true;
-			break;
-		case UPATCH_MAP_OTEL_RETRIES:
-			if (opt_u64(&p, 0, 10, &retries))
-				return EXIT_USAGE;
-			otel_opts.retries = (__u32)retries;
-			break;
-		case UPATCH_MAP_S3_URI:
-			otel_opts.s3_uri = p.value;
 			break;
 		case OPT_ARG:
 			if (map) {
@@ -4949,53 +5413,26 @@ static int cmd_upatch_map(int argc, const char **argv)
 		}
 	}
 	if (all) {
-		int err = config_load(&export_cfg);
-
-		if (err) {
-			pr_err("upatch map: load export configuration: %s",
-			       strerror(-err));
+		if (map_export_config_load(&export_cfg))
 			return 1;
-		}
-		if (!export_cfg.map_export_valid) {
-			pr_err("upatch map: invalid map_export configuration");
-			return 2;
-		}
 		if (!json_output && export_cfg.map_export_json_path[0]) {
 			json_path = export_cfg.map_export_json_path;
 			json_output = true;
 		}
 		if (!otel && export_cfg.map_export_otel_endpoint[0])
 			otel = true;
-		if (otel) {
-			if (!otel_opts.endpoint &&
-			    export_cfg.map_export_otel_endpoint[0])
-				otel_opts.endpoint =
-					export_cfg.map_export_otel_endpoint;
-			if (!otel_opts.tenant_id &&
-			    export_cfg.map_export_tenant_id[0])
-				otel_opts.tenant_id =
-					export_cfg.map_export_tenant_id;
-			if (!opt_given(&p, UPATCH_MAP_OTEL_INSECURE))
-				otel_opts.allow_insecure =
-					export_cfg.map_export_otel_insecure;
-			if (!opt_given(&p, UPATCH_MAP_OTEL_RETRIES))
-				otel_opts.retries =
-					export_cfg.map_export_otel_retries;
-			otel_opts.log_record_max_bytes =
-				export_cfg.map_export_log_record_max_bytes;
-			otel_opts.otlp_max_bytes =
-				export_cfg.map_export_otlp_max_bytes;
-			if (!otel_opts.s3_uri && export_cfg.map_export_s3_uri[0])
-				otel_opts.s3_uri = export_cfg.map_export_s3_uri;
-		}
+		if (otel && map_export_settings(&export_cfg, tenant_token,
+						&otel_opts))
+			return 1;
 	}
 
-	if ((otel_opts.endpoint || otel_opts.tenant_id || otel_opts.s3_uri ||
-	     opt_given(&p, UPATCH_MAP_OTEL_INSECURE) ||
-	     opt_given(&p, UPATCH_MAP_OTEL_RETRIES)) && !otel) {
-		opt_usage(&p, "OTLP options require --otel");
-		return EXIT_USAGE;
-	}
+	/*
+	 * A serializer hands each record to one reader. Only an export takes
+	 * them, so that a look at a map leaves them to the export timer.
+	 */
+	if (!all && !json_path && !otel)
+		peek = true;
+
 	if (all && (upatch || map)) {
 		opt_usage(&p, "--all does not accept positional arguments");
 		return EXIT_USAGE;
@@ -5004,14 +5441,39 @@ static int cmd_upatch_map(int argc, const char **argv)
 		opt_usage(&p, "--otel requires <upatch> and <map>");
 		return EXIT_USAGE;
 	}
-	if (upatch && map) {
+	if (raw && (!map || otel)) {
+		opt_usage(&p, "--raw requires <upatch> and <map>, and no --otel");
+		return EXIT_USAGE;
+	}
+	if (upatch) {
+		int loaded;
+
 		if (!upatch_name_valid(upatch)) {
 			opt_usage(&p, "invalid upatch name '%s'", upatch);
 			return EXIT_USAGE;
 		}
+		/* A runtime upatch is loaded with no pins, and has no maps. */
+		loaded = upatch_pinned(upatch);
+		if (!loaded && runtime_agent_loaded(upatch))
+			loaded = 1;
+		if (loaded < 0) {
+			pr_err("upatch map: cannot read the pins of %s: %s",
+			       upatch, strerror(-loaded));
+			return 1;
+		}
+		if (!loaded) {
+			pr_err("upatch map: %s is not loaded", upatch);
+			return 1;
+		}
+	}
+	if (upatch && map) {
+		/* --all loaded the configuration above; one map loads it here. */
+		if (otel && (map_export_config_load(&export_cfg) ||
+			     map_export_settings(&export_cfg, tenant_token,
+						 &otel_opts)))
+			return 1;
 		return export_one_map(upatch, map, json_output, json_path, otel,
-				      &otel_opts, show_full, peek,
-				      !json_output && !otel);
+				      &otel_opts, show_full, peek, raw);
 	}
 
 	if (all) {
@@ -5021,8 +5483,7 @@ static int cmd_upatch_map(int argc, const char **argv)
 		for (k = 0; k < n; k++) {
 			if (export_one_map(list[k].upatch, list[k].name,
 					   json_output, json_path, otel,
-					   &otel_opts, show_full, peek,
-					   !json_output && !otel) != 0)
+					   &otel_opts, show_full, peek, false) != 0)
 				ret = 1;
 		}
 		map_summary_free(list, n);
@@ -5030,28 +5491,15 @@ static int cmd_upatch_map(int argc, const char **argv)
 	}
 
 	if (upatch) {
-		if (!upatch_name_valid(upatch)) {
-			opt_usage(&p, "invalid upatch name '%s'", upatch);
-			return EXIT_USAGE;
-		}
 		upatch_maps_list_one(upatch, &list, &n);
 	} else {
 		upatch_maps_list_all(&list, &n);
 	}
 
 	if (json_output) {
-		struct json_emit e = {};
-		size_t cap = 8192 + 256 * n;
-		char *buf;
+		struct json_emit e = { .max = JSON_MAX_BYTES };
 		size_t k;
 
-		buf = xmalloc(cap);
-		if (!buf) {
-			map_summary_free(list, n);
-			return 1;
-		}
-		e.buf = buf;
-		e.cap = cap;
 		json_obj_open(&e);
 		json_kv_int(&e, "schema", 1);
 		json_arr_open(&e, "maps");
@@ -5071,9 +5519,11 @@ static int cmd_upatch_map(int argc, const char **argv)
 		json_arr_close(&e);
 		json_obj_close(&e);
 		if (e.err) {
+			pr_err("upatch map: cannot encode the JSON: %s",
+			       strerror(-e.err));
 			ret = 1;
 		} else {
-			int err = emit_json_record(json_path, buf, e.len);
+			int err = emit_json_record(json_path, e.buf, e.len);
 
 			if (err) {
 				if (json_path)
@@ -5085,7 +5535,7 @@ static int cmd_upatch_map(int argc, const char **argv)
 				ret = 1;
 			}
 		}
-		xfree(buf, cap);
+		xfree(e.buf, e.cap);
 	} else {
 		upatch_maps_print_summary(list, n);
 	}
@@ -5101,7 +5551,8 @@ struct upatch_get_ctx {
 	char		payload[65];
 	int		missed_ret;	/* of upatch_each_link_misses() */
 	__u64		missed;		/* the sum over progs */
-	struct upatch_link_misses *progs;	/* the links it counted */
+	__u32		nr_counted;	/* progs that count missed runs */
+	struct upatch_link_misses *progs;	/* every link */
 	__u32		nr_progs;
 	__u32		progs_cap;
 	struct li_entry	*ents;	/* sorted unique source lines */
@@ -5138,6 +5589,7 @@ static int keep_link_misses(const struct upatch_link_misses *m, void *ctx)
 	}
 	c->progs[c->nr_progs++] = *m;
 	c->missed += m->missed;
+	c->nr_counted += m->counted;
 	return 0;
 }
 
@@ -5162,16 +5614,20 @@ static int upatch_get_collect(const char *want, struct upatch_get_ctx *c)
 	c->prog_id = 0;
 	c->missed_ret = 0;
 	c->missed = 0;
+	c->nr_counted = 0;
 	c->progs = NULL;
 	c->nr_progs = 0;
 	c->progs_cap = 0;
 
+	/* A upatch of serializers alone has no attach program to describe. */
 	ret = upatch_first_prog_id(want, &c->prog_id);
-	if (ret)
+	if (ret && ret != -ENOENT)
 		return ret;
 	upatch_loaded_at(want, c->loaded_at, sizeof(c->loaded_at));
 	upatch_payload_sha256(want, c->payload, sizeof(c->payload));
 
+	if (!c->prog_id)
+		return 0;
 	vbtf = btf__load_vmlinux_btf();
 	if (upatch_resolve_location(vbtf, want, c->location,
 				    sizeof(c->location)))
@@ -5224,176 +5680,229 @@ static int upatch_get_collect(const char *want, struct upatch_get_ctx *c)
 	return 0;
 }
 
-static void age_from_ts(const char *ts, char *out, size_t cap)
-{
-	__s64 age = upatch_age_sec(ts);
+/* One map of the upatch and what a peek at it read. */
+struct get_map_row {
+	const struct map_summary *m;
+	int		err;
+	bool		counted;	/* read entry by entry */
+	struct map_view	v;
+};
 
-	if (age < 0 || format_duration((long)age, out, cap))
-		out[0] = '\0';
+static void get_map_rows(const struct upatch_get_ctx *c,
+			 const struct map_summary *maps, size_t nm,
+			 __u32 map_cap, struct get_map_row *rows)
+{
+	size_t k;
+
+	for (k = 0; k < nm; k++) {
+		struct get_map_row *r = &rows[k];
+
+		r->m = &maps[k];
+		r->err = upatch_maps_read(c->upatch, maps[k].name, map_cap,
+					  MAP_READ_PEEK, &r->v);
+		r->counted = !r->err && !r->v.serialized && !r->v.skipped;
+	}
 }
 
-static void render_one_map_text(const char *upatch, const char *map,
-				__u32 cap)
+static void get_map_rows_free(struct get_map_row *rows, size_t nm)
 {
-	struct map_view v = {};
-	int ret = upatch_maps_read(upatch, map, cap, MAP_READ_PEEK,
-				   &v);
+	size_t k;
 
-	printf("\n== Map: %s ==\n", map);
-	if (ret != 0) {
-		printf("  (read failed: %s)\n", strerror(-ret));
-		map_view_free(&v);
+	for (k = 0; rows && k < nm; k++)
+		map_view_free(&rows[k].v);
+	xfree(rows, nm * sizeof(*rows));
+}
+
+static void render_maps_text(const struct get_map_row *rows, size_t nm)
+{
+	size_t w_name = NAME_COLUMN_MIN, w_type = strlen("TYPE"), k;
+	char entries[16];
+
+	printf("\nMaps (%zu):\n", nm);
+	if (!nm) {
+		printf("  none\n");
 		return;
 	}
-	upatch_maps_print_detail(&v);
-	map_view_free(&v);
+	for (k = 0; k < nm; k++) {
+		w_name = max(w_name, strlen(rows[k].m->name));
+		w_type = max(w_type, strlen(rows[k].m->type_name));
+	}
+	printf("  %-*s  %-*s  %-11s  %s\n", (int)w_name, "NAME", (int)w_type,
+	       "TYPE", "MAX ENTRIES", "ENTRIES");
+	for (k = 0; k < nm; k++) {
+		if (rows[k].err)
+			strscpy_literal(entries, "?");
+		else if (!rows[k].counted)
+			strscpy_literal(entries, "none");
+		else if (strsprintf(entries, sizeof(entries), "%u%s",
+				    rows[k].v.n_entries,
+				    rows[k].v.truncated ? "+" : "") < 0)
+			strscpy_literal(entries, "?");
+		printf("  %-*s  %-*s  %-11u  %s\n", (int)w_name,
+		       rows[k].m->name, (int)w_type, rows[k].m->type_name,
+		       rows[k].m->max_entries, entries);
+	}
 }
 
-/* The total, and each program's share where more than one counts. */
-static void render_missed_text(const struct upatch_get_ctx *c)
+static void render_programs_text(const struct upatch_get_ctx *c)
 {
+	size_t width = NAME_COLUMN_MIN;
+	char missed[24];
 	__u32 i;
 
+	printf("\nPrograms (%u):\n", c->missed_ret ? 0 : c->nr_progs);
 	if (c->missed_ret) {
-		printf("%-22s unavailable\n", "Missed runs:");
+		printf("  unavailable: %s\n", strerror(-c->missed_ret));
 		return;
 	}
 	if (!c->nr_progs) {
-		printf("%-22s not counted for this attach kind\n", "Missed runs:");
+		printf("  none\n");
 		return;
 	}
-	printf("%-22s %llu\n", "Missed runs:", c->missed);
-	for (i = 0; c->nr_progs > 1 && i < c->nr_progs; i++)
-		printf("%-22s %s: %llu\n", "",
-		       c->progs[i].location[0] ? c->progs[i].location : "?",
-		       c->progs[i].missed);
+	for (i = 0; i < c->nr_progs; i++)
+		width = max(width, strlen(c->progs[i].location));
+	printf("  %-*s  %-10s  %s\n", (int)width, "LOCATION", "PROGRAM ID",
+	       "MISSED");
+	for (i = 0; i < c->nr_progs; i++) {
+		const struct upatch_link_misses *m = &c->progs[i];
+
+		if (!m->counted)
+			strscpy_literal(missed, "none");
+		else if (strsprintf(missed, sizeof(missed), "%llu",
+				    m->missed) < 0)
+			strscpy_literal(missed, "?");
+		printf("  %-*s  %-10u  %s\n", (int)width,
+		       m->location[0] ? m->location : "?", m->prog_id, missed);
+	}
 }
 
-static void emit_missed_json(struct json_emit *e, const struct upatch_get_ctx *c)
+static void render_get_text(const struct upatch_get_ctx *c,
+			    const struct get_map_row *rows, size_t nm,
+			    bool source)
+{
+	__s64 age = c->loaded_at[0] ? upatch_age_sec(c->loaded_at) : -1;
+	char age_s[16];
+
+	printf("%-22s %s\n", "Name:", c->upatch);
+	printf("%-22s %s\n", "Location:", c->prog_id ? c->location : "none");
+	if (c->prog_id)
+		printf("%-22s %u\n", "Program ID:", c->prog_id);
+	else
+		printf("%-22s none\n", "Program ID:");
+	printf("%-22s %s\n", "Loaded at:",
+	       c->loaded_at[0] ? c->loaded_at : "?");
+	if (age < 0 || format_duration((long)age, age_s, sizeof(age_s)))
+		strscpy_literal(age_s, "?");
+	printf("%-22s %s\n", "Age:", age_s);
+	printf("%-22s %s\n", "Payload sha256:",
+	       c->payload[0] ? c->payload : "?");
+	if (c->missed_ret)
+		printf("%-22s ?\n", "Missed runs:");
+	else if (!c->nr_counted)
+		printf("%-22s none\n", "Missed runs:");
+	else
+		printf("%-22s %llu\n", "Missed runs:", c->missed);
+
+	render_programs_text(c);
+	render_maps_text(rows, nm);
+	if (!source)
+		return;
+	printf("\nSource:\n");
+	if (!c->prog_id)
+		printf("  none\n");
+	else if (c->n_ents == 0)
+		printf("  none: built without clang -g\n");
+	else
+		dump_line_info_text(c->ents, c->n_ents);
+}
+
+static void emit_programs_json(struct json_emit *e,
+			       const struct upatch_get_ctx *c)
 {
 	__u32 i;
 
-	if (!c->missed_ret && c->nr_progs)
+	if (!c->missed_ret && c->nr_counted)
 		json_kv_u64(e, "missed_runs", c->missed);
 	else
 		json_kv_null(e, "missed_runs");
 	json_arr_open(e, "programs");
 	for (i = 0; !c->missed_ret && i < c->nr_progs; i++) {
+		const struct upatch_link_misses *m = &c->progs[i];
+
 		json_obj_open(e);
-		json_kv_string(e, "location", c->progs[i].location);
-		json_kv_u64(e, "missed_runs", c->progs[i].missed);
+		if (m->location[0])
+			json_kv_string(e, "location", m->location);
+		else
+			json_kv_null(e, "location");
+		json_kv_int(e, "program_id", m->prog_id);
+		if (m->counted)
+			json_kv_u64(e, "missed_runs", m->missed);
+		else
+			json_kv_null(e, "missed_runs");
 		json_obj_close(e);
 	}
 	json_arr_close(e);
 }
 
-static void render_get_text(const struct upatch_get_ctx *c,
-			    const struct map_summary *maps, size_t nm,
-			    __u32 map_cap)
-{
-	char age[16] = "";
-	size_t k;
-
-	age_from_ts(c->loaded_at, age, sizeof(age));
-
-	printf("%-22s %s\n", "Name:", c->upatch);
-	printf("%-22s %s\n", "Location:", c->location);
-	printf("%-22s %u\n", "Program ID:", c->prog_id);
-	if (c->loaded_at[0])
-		printf("%-22s %s%s%s%s\n", "Loaded at:", c->loaded_at,
-		       age[0] ? "  (" : "", age, age[0] ? " ago)" : "");
-	if (c->payload[0])
-		printf("%-22s %s  (signature-bound)\n", "Payload sha256:",
-		       c->payload);
-	else
-		printf("%-22s unavailable\n", "Payload sha256:");
-	render_missed_text(c);
-	printf("%-22s ", "Maps:");
-	if (nm == 0)
-		printf("none");
-	for (k = 0; k < nm; k++)
-		printf("%s%s", maps[k].name, k + 1 < nm ? ", " : "");
-	printf("\n");
-
-	printf("\nSource (kernel BTF line_info):\n\n");
-	if (c->n_ents == 0)
-		printf("  no line info: built without clang -g\n");
-	else
-		dump_line_info_text(c->ents, c->n_ents);
-
-	for (k = 0; k < nm; k++)
-		render_one_map_text(c->upatch, maps[k].name, map_cap);
-}
-
 static int render_get_json(const struct upatch_get_ctx *c,
-			   const struct map_summary *maps, size_t nm,
-			   __u32 map_cap)
+			   const struct get_map_row *rows, size_t nm)
 {
-	struct json_emit e = {};
-	size_t cap = 64 * 1024 + 1024 * nm;
-	char age[16] = "";
-	char *buf;
+	struct json_emit e = { .max = JSON_MAX_BYTES };
+	__s64 age = c->loaded_at[0] ? upatch_age_sec(c->loaded_at) : -1;
 	size_t k;
 	int ret = 0;
-
-	if (cap > JSON_MAX_BYTES)
-		cap = JSON_MAX_BYTES;
-	buf = xmalloc(cap);
-	if (!buf)
-		return 1;
-	e.buf = buf;
-	e.cap = cap;
-
-	age_from_ts(c->loaded_at, age, sizeof(age));
 
 	json_obj_open(&e);
 	json_kv_int(&e, "schema", 1);
 	json_obj_open_key(&e, "upatch");
 	json_kv_string(&e, "name", c->upatch);
-	json_kv_string(&e, "location", c->location);
-	json_kv_int(&e, "prog_id", c->prog_id);
-	json_kv_string(&e, "loaded_at", c->loaded_at);
-	json_kv_string(&e, "age", age);
+	if (c->prog_id) {
+		json_kv_string(&e, "location", c->location);
+		json_kv_int(&e, "program_id", c->prog_id);
+	} else {
+		json_kv_null(&e, "location");
+		json_kv_null(&e, "program_id");
+	}
+	if (c->loaded_at[0])
+		json_kv_string(&e, "loaded_at", c->loaded_at);
+	else
+		json_kv_null(&e, "loaded_at");
+	if (age >= 0)
+		json_kv_int(&e, "age_sec", age);
+	else
+		json_kv_null(&e, "age_sec");
 	if (c->payload[0])
 		json_kv_string(&e, "payload_sha256", c->payload);
 	else
 		json_kv_null(&e, "payload_sha256");
-	emit_missed_json(&e, c);
+	emit_programs_json(&e, c);
 	json_obj_open_key(&e, "source");
 	emit_line_info_json(&e, c->ents, c->n_ents);
 	json_obj_close(&e);
 	json_arr_open(&e, "maps");
 	for (k = 0; k < nm; k++) {
-		struct map_view v = {};
-		int err;
-
-		err = upatch_maps_read(c->upatch, maps[k].name, map_cap,
-				       MAP_READ_PEEK, &v);
-		if (err != 0) {
-			json_obj_open(&e);
-			json_kv_string(&e, "name", maps[k].name);
-			json_kv_string(&e, "type",
-				       maps[k].type_name);
-			json_kv_int(&e, "max_entries",
-				    maps[k].max_entries);
-			json_kv_string(&e, "error", strerror(-err));
-			json_obj_close(&e);
-		} else {
-			upatch_maps_emit_json_object(&e, &v);
+		if (!rows[k].err) {
+			upatch_maps_emit_json_object(&e, &rows[k].v);
+			continue;
 		}
-		map_view_free(&v);
+		json_obj_open(&e);
+		json_kv_string(&e, "name", rows[k].m->name);
+		json_kv_string(&e, "type", rows[k].m->type_name);
+		json_kv_int(&e, "max_entries", rows[k].m->max_entries);
+		json_kv_string(&e, "error", strerror(-rows[k].err));
+		json_obj_close(&e);
 	}
 	json_arr_close(&e);
 	json_obj_close(&e);	/* upatch */
 	json_obj_close(&e);	/* root */
 	if (e.err) {
-		fprintf(stderr, "upatch get: json encode failed: %s\n",
-			strerror(-e.err));
+		pr_err("upatch get: cannot encode the JSON: %s",
+		       strerror(-e.err));
 		ret = 1;
 	} else {
-		printf("%s\n", buf);
+		printf("%s\n", e.buf);
 	}
-	xfree(buf, cap);
+	xfree(e.buf, e.cap);
 	return ret;
 }
 
@@ -5401,8 +5910,9 @@ static int cmd_upatch_get(int argc, const char **argv)
 {
 	struct map_summary *maps = NULL;
 	struct upatch_get_ctx ctx = {};
+	struct get_map_row *rows;
 	const char *want = NULL;
-	bool json = false, show_full = false;
+	bool json = false, show_full = false, source = false;
 	struct opt_parser p;
 	size_t nm = 0;
 	__u32 map_cap;
@@ -5417,6 +5927,9 @@ static int cmd_upatch_get(int argc, const char **argv)
 			break;
 		case UPATCH_GET_SHOW_FULL:
 			show_full = true;
+			break;
+		case UPATCH_GET_SOURCE:
+			source = true;
 			break;
 		case OPT_ARG:
 			if (want) {
@@ -5433,7 +5946,7 @@ static int cmd_upatch_get(int argc, const char **argv)
 		}
 	}
 	if (!want) {
-		opt_usage(&p, "takes the name of a loaded upatch");
+		opt_usage(&p, "takes <name>");
 		return EXIT_USAGE;
 	}
 	if (!upatch_name_valid(want)) {
@@ -5441,22 +5954,38 @@ static int cmd_upatch_get(int argc, const char **argv)
 		return EXIT_USAGE;
 	}
 
+	ret = upatch_pinned(want);
+	if (ret <= 0) {
+		if (ret)
+			pr_err("upatch get: cannot read the pins of %s: %s",
+			       want, strerror(-ret));
+		else
+			pr_err("upatch get: %s is not loaded", want);
+		return 1;
+	}
 	ret = upatch_get_collect(want, &ctx);
 	if (ret != 0) {
-		pr_err("upatch get: '%s': %s", want, strerror(-ret));
+		pr_err("upatch get: cannot read %s: %s", want, strerror(-ret));
 		upatch_get_ctx_free(&ctx);
 		return 1;
 	}
 	upatch_maps_list_one(want, &maps, &nm);
 	map_cap = show_full ? 0 : MAP_ENTRIES_DEFAULT;
-
-	if (json) {
-		ret = render_get_json(&ctx, maps, nm, map_cap);
+	rows = nm ? xcalloc(nm, sizeof(*rows)) : NULL;
+	if (nm && !rows) {
+		pr_err("upatch get: out of memory");
+		ret = 1;
 	} else {
-		render_get_text(&ctx, maps, nm, map_cap);
-		ret = 0;
+		get_map_rows(&ctx, maps, nm, map_cap, rows);
+		if (json) {
+			ret = render_get_json(&ctx, rows, nm);
+		} else {
+			render_get_text(&ctx, rows, nm, source);
+			ret = ferror(stdout) ? 1 : 0;
+		}
 	}
 
+	get_map_rows_free(rows, nm);
 	map_summary_free(maps, nm);
 	upatch_get_ctx_free(&ctx);
 	return ret;
@@ -5468,7 +5997,7 @@ enum upatch_reconcile_opt {
 
 static const struct opt_spec upatch_reconcile_opts[] = {
 	[UPATCH_RECONCILE_REPORT] = { "--report", 0, 0, "<path>",
-		"write the operation report as JSON, - for standard output" },
+		"write the JSON report; - for standard output" },
 };
 
 static const struct help_section upatch_reconcile_sections[] = {
@@ -5476,16 +6005,20 @@ static const struct help_section upatch_reconcile_sections[] = {
 };
 
 static const struct help upatch_reconcile_help = {
-	.usage   = "shirudo upatch reconcile [--report=<path>]",
+	.usage   = "shirudo upatch reconcile [--report <path>]",
 	.summary = "Attach each loaded XDP upatch to the devices its signed "
 		   "classes select\nand that it is not attached to yet, and "
 		   "remove the pins of devices that\nare gone; attach each "
 		   "loaded uprobe that is bound to a file's content\nto the "
 		   "files with that content it is not attached to yet, on the "
 		   "host\nand in running containers. One pass; udev and a "
-		   "timer run it.",
+		   "timer run it (target).",
 	.sections   = upatch_reconcile_sections,
 	.n_sections = ARRAY_SIZE(upatch_reconcile_sections),
+	.footer  =
+"Examples:\n"
+"  shirudo upatch reconcile\n"
+"  shirudo upatch reconcile --report -",
 };
 
 struct xdp_work {
@@ -5545,8 +6078,8 @@ static int reconcile_fail_verify(const char *name, int err,
 				 struct op_report *rep)
 {
 	if (err == -ESTALE || err == -ENODATA) {
-		pr_err("upatch reconcile: the archive of %s is not what was "
-		       "loaded (tampered)", name);
+		pr_err("upatch reconcile: the archive of %s is not what was loaded (tampered)",
+		       name);
 		rep_fail(rep, "pre_flight", "tampered", 0,
 			 "archive differs from the loaded payload");
 	} else {
@@ -5569,7 +6102,7 @@ static int reconcile_records_failed(int err, struct op_report *rep)
 /*
  * A load in progress has pins before it has an archive, and one that died
  * leaves pins without a record, which status reports as such. Only the
- * register lock tells those from an upatch the records hold whose archive
+ * register lock tells those from a upatch the records hold whose archive
  * has changed, which is the one this refuses.
  */
 static int reconcile_open(struct xdp_work *w, bool *skip,
@@ -5617,7 +6150,7 @@ static int collect_one(const char *name, void *ctx)
 	ret = upatch_pins_read(name, &pins);
 	if (ret && ret != -ENOENT)
 		return reconcile_stop(c->rep, "pre_flight", "unknown", -ret,
-				      "cannot read the pins of an upatch");
+				      "cannot read the pins of a upatch");
 	if (ret || (!pins.nr_xdp_progs && !pins.nr_uprobe_progs))
 		return 0;
 	grown = xreallocarray(c->work, c->nr, c->nr + 1, sizeof(*c->work));
@@ -5681,7 +6214,8 @@ static int scan_link(__u32 index, const char *pin,
 				return grant;
 			if (unlink(pin))
 				return -errno;
-			pr_info("XDP: removed %s, its device is gone", pin);
+			pr_info("xdp: removed %s, its device is gone",
+				pin);
 			return 0;
 		}
 	}
@@ -5709,7 +6243,7 @@ static int reconcile_attach(int prog_fd, const char *name,
 	ret = xdp_attach_one(prog_fd, spec, dev, pin);
 	if (!ret) {
 		(*next)++;
-		pr_audit("XDP: upatch=%s attached device=%s ifindex=%u class=%u",
+		pr_audit("xdp: %s attached to %s (ifindex %u, class %u)",
 			 name, dev->name, dev->ifindex, xdp_device_class(dev));
 	} else if (ret == -EACCES || ret == -EPERM) {
 		return reconcile_stop(rep, "link_create", "lsm_denied", ret,
@@ -5721,8 +6255,8 @@ static int reconcile_attach(int prog_fd, const char *name,
 				      xdp_attach_strerror(ret));
 	} else if (ret != XDP_ERR_NO_NATIVE && ret != XDP_ERR_OCCUPIED &&
 		   !xdp_attach_skippable(ret, dev)) {
-		pr_warn("XDP: upatch %s: attach %s (ifindex %u): %s", name,
-			dev->name, dev->ifindex, xdp_attach_strerror(ret));
+		pr_warn("xdp: %s cannot attach to %s (ifindex %u): %s",
+			name, dev->name, dev->ifindex, xdp_attach_strerror(ret));
 	}
 	/* All of this is about this device alone; the next pass looks again. */
 	return 0;
@@ -6125,6 +6659,13 @@ static int cmd_upatch_reconcile(int argc, const char **argv)
 	rep.ok = !rep.category;
 	ret = rep.ok ? 0 : 1;
 done:
+	/* Not every refusal above has a line of its own; this one has all. */
+	if (!rep.ok)
+		pr_err("upatch reconcile: failed (phase: %s, category: %s): %s",
+		       rep.phase ? rep.phase : "?",
+		       rep.category ? rep.category : "unknown",
+		       rep.message[0] ? rep.message :
+		       rep.err ? strerror(rep.err) : "?");
 	xfree(devices, size_mul(nr_devices, sizeof(*devices)));
 	xdp_work_free(work, nr_work);
 	if (report)
@@ -6134,13 +6675,13 @@ done:
 }
 
 static const struct help_item upatch_subcmds[] = {
-	{ "load",   "load a signed .upatch into the target kernel (target-only)" },
-	{ "unload", "apply a signed UNLOAD directive (forward chain extension)" },
-	{ "list",   "list the archived and the loaded upatches on this host" },
-	{ "info",   "describe a .upatch file (any host; offline, no kernel state)" },
-	{ "get",    "dump source of a loaded upatch from the target kernel (BTF line_info)" },
-	{ "map",    "read pinned map contents (target-only; BTF type-aware)" },
-	{ "reconcile", "attach XDP upatches to new devices, uprobes to new files (target-only)" },
+	{ "load",   "load a signed .upatch and measure it (target)" },
+	{ "unload", "apply a signed unload directive and measure it (target)" },
+	{ "list",   "list the archived and the loaded upatches (target)" },
+	{ "info",   "describe a .upatch file, on any host" },
+	{ "get",    "describe a loaded upatch (target)" },
+	{ "map",    "show or export the maps of loaded upatches (target)" },
+	{ "reconcile", "attach loaded XDP upatches to new devices, uprobes to new files (target)" },
 };
 
 static const struct help_section upatch_help_sections[] = {
@@ -6149,9 +6690,9 @@ static const struct help_section upatch_help_sections[] = {
 
 static const struct help upatch_help = {
 	.usage      = "shirudo upatch <subcommand> [<args>...]",
-	.summary    = "Manage signed BPF programs (.upatch). load/unload are "
-		      "target-only;\nlist/info/get are read-only and run on "
-		      "either side.",
+	.summary    = "Load, unload and inspect signed BPF upatches. info reads "
+		      "a .upatch file\non any host; the other subcommands act "
+		      "on this target's kernel and state.",
 	.sections   = upatch_help_sections,
 	.n_sections = ARRAY_SIZE(upatch_help_sections),
 };
@@ -6162,24 +6703,26 @@ int cmd_upatch(int argc, const char **argv)
 
 	if (argc < 2 || is_help(argv[1])) {
 		print_help(&upatch_help);
-		return argc < 2 ? 2 : 0;
+		return argc < 2 ? EXIT_USAGE : 0;
 	}
 	if (is_list_cmds(argv[1])) {
 		print_subcmd_list(upatch_subcmds,
 				  ARRAY_SIZE(upatch_subcmds));
 		return 0;
 	}
-	canonical = resolve_subcommand("shirudo upatch", argv[1],
+	if (is_list_opts(argv[1]))
+		return 0;
+	canonical = resolve_subcommand("upatch", argv[1],
 				       upatch_subcmds,
 				       ARRAY_SIZE(upatch_subcmds));
 	if (!canonical)
-		return 2;
+		return EXIT_USAGE;
 	if (strcmp(canonical, "info") == 0)
 		return cmd_upatch_info(argc - 1, argv + 1);
 	if (strcmp(canonical, "load") == 0)
 		return cmd_upatch_load(argc - 1, argv + 1);
 	if (strcmp(canonical, "unload") == 0)
-		return cmd_upatch_unload(argc - 1, argv + 1, -1);
+		return cmd_upatch_unload(argc - 1, argv + 1);
 	if (strcmp(canonical, "list") == 0)
 		return cmd_upatch_list(argc - 1, argv + 1);
 	if (strcmp(canonical, "get") == 0)
@@ -6188,5 +6731,5 @@ int cmd_upatch(int argc, const char **argv)
 		return cmd_upatch_map(argc - 1, argv + 1);
 	if (strcmp(canonical, "reconcile") == 0)
 		return cmd_upatch_reconcile(argc - 1, argv + 1);
-	return 2;	/* unreachable */
+	return EXIT_USAGE;	/* unreachable */
 }

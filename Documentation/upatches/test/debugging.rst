@@ -88,6 +88,10 @@ Find the cause
         - ``eventlog_full``
         - The eventlog would grow past ``eventlog.max_bytes``. Nothing was
           loaded. The operator has to make room.
+      * - ``pre_flight``
+        - ``upatches_full``
+        - 4096 upatches are loaded, the most a target holds. Nothing was
+          loaded. Unload one the target no longer needs.
       * - ``parse``
         - ``parser_rejected``
         - The file is not a valid upatch, is an unload directive, has a
@@ -105,8 +109,10 @@ Find the cause
         - The binary of a ``uprobe``, ``uretprobe``, ``uprobe.multi`` or
           ``uretprobe.multi`` upatch is missing,
           differs from the one the upatch was built against, is shorter
-          than a recorded offset, or could not be read. Rebuild against
-          the binary the target runs.
+          than a recorded offset, or could not be read. The line
+          ``upatch: uprobe target <path> ...`` before the failure names
+          the binary and which of these it is. Rebuild against the
+          binary the target runs.
       * - ``signed_loader_load``
         - ``signature_rejected``
         - The signature does not verify against the ``.bpf`` keyring: the

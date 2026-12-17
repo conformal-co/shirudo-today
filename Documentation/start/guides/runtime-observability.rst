@@ -30,8 +30,7 @@ Before you begin
 
   ``ulimit -l`` then prints ``unlimited``. Under a lower limit
   ``shirudo`` stops with ``hardening: cannot lock process memory``, and
-  ``make vm`` with ``cannot fingerprint the bundle's own certificate``
-  or ``cannot read the version_id of the bundle's shirudo``. The limit
+  ``make vm`` with ``the bundle's shirudo does not run here``. The limit
   belongs to the shell: set it in each terminal you run the commands of
   this guide in.
 - The local stack and the test VM, started from the root of your
@@ -66,10 +65,6 @@ Publish and deliver kernel-obs
 
       operator$ mkdir -p build/tutorial
       operator$ tools/put-shields --version 1.0.0 --keys-dir "$KEYS" --catalog build/tutorial/observability.json --new-index oci://127.0.0.1:15444/observability upatches/kernel-obs
-      wrote /tmp/shirudo-bpm-build.H0hmLw/0.upatch (insns=40024 sig=4853 data=842568 sections=3 maps=19 progs=35 decoders=9 name=kernel-obs)
-      wrote /tmp/shirudo-bpm-build.H0hmLw/0.unload.upatch (insns=1320 sig=4853 data=2832 sections=2 maps=1 progs=1 decoders=0 name=kernel-obs UNLOAD)
-      wrote /tmp/shirudo-bpm-build.H0hmLw/1.upatch (insns=1184 sig=4853 data=3208 sections=2 maps=1 progs=1 decoders=0 name=userns-unshare-counter)
-      wrote /tmp/shirudo-bpm-build.H0hmLw/1.unload.upatch (insns=1320 sig=4853 data=2832 sections=2 maps=1 progs=1 decoders=0 name=userns-unshare-counter UNLOAD)
       put-shields: pushed oci://127.0.0.1:15444/observability/kernel-obs:1.0.0 sha256:88f955c13ee9c768141f8035c7ebefc7676931ce0dd81fb06bba1d40941a35fb
       shirudo bpm tree append oci://127.0.0.1:15444/observability/kernel-obs:1.0.0 --package-digest sha256:88f955c13ee9c768141f8035c7ebefc7676931ce0dd81fb06bba1d40941a35fb oci://<registry>/<tree> --tree-id <tree-id>
 
@@ -114,21 +109,21 @@ Publish and deliver kernel-obs
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
-        NAME                      LOADED  TYPE    KIND  PAYLOAD
-        kernel-obs                yes     load    bpf   c96d3d59730d5aa1..
+      upatches (1):
+        NAME                      LOADED  ARCHIVED  TYPE    KIND  PAYLOAD
+        kernel-obs                yes     yes       load    bpf   c96d3d59730d5aa1..
       target# shirudo upatch map kernel-obs
       Pinned maps (9):
-        UPATCH                 MAP              TYPE               ENTRIES
-        kernel-obs             watch_stat       percpu_array       max=1  (per-cpu)
-        kernel-obs             file             array              max=1
-        kernel-obs             priv             array              max=1
-        kernel-obs             dns              array              max=1
-        kernel-obs             watch            array              max=1
-        kernel-obs             listen           array              max=1
-        kernel-obs             socket           array              max=1
-        kernel-obs             net              array              max=1
-        kernel-obs             exec             array              max=1
+        UPATCH                    MAP         TYPE          MAX ENTRIES
+        kernel-obs                watch_stat  percpu_array  1
+        kernel-obs                file        array         1
+        kernel-obs                priv        array         1
+        kernel-obs                dns         array         1
+        kernel-obs                watch       array         1
+        kernel-obs                listen      array         1
+        kernel-obs                socket      array         1
+        kernel-obs                net         array         1
+        kernel-obs                exec        array         1
 
    Each map but ``watch_stat`` stands for one table in the upatch's BPF
    arena. ``shirudo-map-export.timer`` runs ``shirudo upatch map --all``
@@ -144,9 +139,9 @@ Publish and deliver kernel-obs
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SYSTEM REFRESH VIEW shirudo.node_status_mv; SYSTEM WAIT VIEW shirudo.node_status_mv"
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SELECT arrayJoin(log) FROM shirudo.node_status"
       1 signed: pass, enrolled, 0 rejected in the last hour
-      2 fresh: pass, last record 10 s ago
-      3 reported: FAIL, verdict ok, cond 0x1555, flags 0, tamper +8, build 59400f7e
-      4 chain: pass, root a2e481e0
+      2 fresh: pass, last record 6 s ago
+      3 reported: FAIL, verdict ok, cond 0x5555, flags 0, tamper +8, build 63e9e230
+      4 chain: pass, root 2244dcbd
       5 head: pass, seq 1 of 1, generation 1
       6 set: pass, 1 loaded
       7 peers: no peers, 1 in group
@@ -277,7 +272,7 @@ Stop observing
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
+      upatches (0):
         none
       target# shirudo upatch map
       Pinned maps (0):

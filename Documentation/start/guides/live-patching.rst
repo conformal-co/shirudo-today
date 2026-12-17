@@ -41,8 +41,7 @@ Before you begin
 
   ``ulimit -l`` then prints ``unlimited``. Under a lower limit
   ``shirudo`` stops with ``hardening: cannot lock process memory``, and
-  ``make vm`` with ``cannot fingerprint the bundle's own certificate``
-  or ``cannot read the version_id of the bundle's shirudo``. The limit
+  ``make vm`` with ``the bundle's shirudo does not run here``. The limit
   belongs to the shell: set it in each terminal you run the commands of
   this guide in.
 - The local stack and the test VM, started from the root of your
@@ -121,12 +120,8 @@ Publish the shields
 
       operator$ mkdir -p build/tutorial
       operator$ tools/put-shields --version 1.0.0 --keys-dir "$KEYS" --catalog build/tutorial/shields.json --new-index oci://127.0.0.1:15444/live-patching upatches/kernel-cve/cve-2026-31431-alg-splice-block.bee upatches/java-base64
-      wrote /tmp/shirudo-bpm-build.qTghwI/0.upatch (insns=992 sig=4853 data=39256 sections=2 maps=0 progs=1 decoders=0 name=cve-2026-31431-alg-splice-block)
-      wrote /tmp/shirudo-bpm-build.qTghwI/0.unload.upatch (insns=1320 sig=4853 data=2832 sections=2 maps=1 progs=1 decoders=0 name=cve-2026-31431-alg-splice-block UNLOAD)
       put-shields: pushed oci://127.0.0.1:15444/live-patching/cve-2026-31431-alg-splice-block:1.0.0 sha256:907fd7f79f14e3d2d869ba5d7bb140cd16dee131ec3b3b1d68aca686a049994f
       shirudo bpm tree append oci://127.0.0.1:15444/live-patching/cve-2026-31431-alg-splice-block:1.0.0 --package-digest sha256:907fd7f79f14e3d2d869ba5d7bb140cd16dee131ec3b3b1d68aca686a049994f oci://<registry>/<tree> --tree-id <tree-id>
-      wrote /tmp/shirudo-bpm-build.oQlqSq/0.upatch (java sig=4853 data=7904 name=java-base64)
-      wrote /tmp/shirudo-bpm-build.oQlqSq/0.unload.upatch (java sig=4853 data=360 name=java-base64 UNLOAD)
       put-shields: pushed oci://127.0.0.1:15444/live-patching/java-base64:1.0.0 sha256:d37ad3d8a345f3a1e5e19a9d85ebe66e076b9a0540f8f17952d3709030aebbb4
       shirudo bpm tree append oci://127.0.0.1:15444/live-patching/java-base64:1.0.0 --package-digest sha256:d37ad3d8a345f3a1e5e19a9d85ebe66e076b9a0540f8f17952d3709030aebbb4 oci://<registry>/<tree> --tree-id <tree-id>
 
@@ -182,9 +177,9 @@ Block the kernel flaw
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
-        NAME                             LOADED  TYPE    KIND  PAYLOAD
-        cve-2026-31431-alg-splice-block  yes     load    bpf   42dc3be289a0f3d7..
+      upatches (1):
+        NAME                             LOADED  ARCHIVED  TYPE    KIND  PAYLOAD
+        cve-2026-31431-alg-splice-block  yes     yes       load    bpf   42dc3be289a0f3d7..
 
    ``shirudo-bpm-tree-sync.timer`` ran ``shirudo bpm tree sync``, which
    fetched the tree, verified its signature against the sealed keyring,
@@ -211,9 +206,9 @@ Block the kernel flaw
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SYSTEM REFRESH VIEW shirudo.node_status_mv; SYSTEM WAIT VIEW shirudo.node_status_mv"
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SELECT arrayJoin(log) FROM shirudo.node_status"
       1 signed: pass, enrolled, 0 rejected in the last hour
-      2 fresh: pass, last record 1 s ago
-      3 reported: FAIL, verdict ok, cond 0x1555, flags 0, tamper +22, build 59400f7e
-      4 chain: pass, root 4de4d83c
+      2 fresh: pass, last record 7 s ago
+      3 reported: FAIL, verdict ok, cond 0x5555, flags 0, tamper +22, build 63e9e230
+      4 chain: pass, root 4bceeb7c
       5 head: pass, seq 1 of 1, generation 1
       6 set: pass, 1 loaded
       7 peers: no peers, 1 in group
@@ -240,10 +235,10 @@ Guard the JVM
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
-        NAME                             LOADED  TYPE    KIND  PAYLOAD
-        cve-2026-31431-alg-splice-block  yes     load    bpf   42dc3be289a0f3d7..
-        java-base64                      yes     load    java  fea9e483dd384ec7..
+      upatches (2):
+        NAME                             LOADED  ARCHIVED  TYPE    KIND  PAYLOAD
+        cve-2026-31431-alg-splice-block  yes     yes       load    bpf   42dc3be289a0f3d7..
+        java-base64                      yes     yes       load    java  fea9e483dd384ec7..
 
    A Java upatch is a signed agent jar. The target verified it as it
    verifies a BPF upatch, sealed the jar and named it in
@@ -284,7 +279,7 @@ Take the shields back
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
+      upatches (0):
         none
       target# sh /workspace/shirudo/testing/end2end/guarded-jvm.sh /workspace/shirudo/upatches/test/badDecoder.jar
       badDecoder: no guard, the JDK refused: Last unit does not have enough valid bits
@@ -304,9 +299,9 @@ Take the shields back
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SYSTEM REFRESH VIEW shirudo.node_status_mv; SYSTEM WAIT VIEW shirudo.node_status_mv"
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SELECT arrayJoin(log) FROM shirudo.node_status"
       1 signed: pass, enrolled, 0 rejected in the last hour
-      2 fresh: pass, last record 10 s ago
-      3 reported: FAIL, verdict ok, cond 0x1555, flags 0, tamper +50, build 59400f7e
-      4 chain: pass, root 75c9c1c3
+      2 fresh: pass, last record 7 s ago
+      3 reported: FAIL, verdict ok, cond 0x5555, flags 0, tamper +50, build 63e9e230
+      4 chain: pass, root bf2aa1ff
       5 head: pass, seq 4 of 4, generation 4
       6 set: pass, 0 loaded
       7 peers: no peers, 1 in group

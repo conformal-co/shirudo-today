@@ -51,8 +51,8 @@ static void chain_events_hash_their_documented_input(void)
 static void upatch_tags_are_distinct(void)
 {
 	const char *const tags[] = {
-		chain_upatch_tag(UPATCH_TYPE_BPF, true),
-		chain_upatch_tag(UPATCH_TYPE_BPF, false),
+		chain_upatch_tag(UPATCH_TYPE_SIGNED_BPF, true),
+		chain_upatch_tag(UPATCH_TYPE_SIGNED_BPF, false),
 		chain_upatch_tag(UPATCH_TYPE_JAVA, true),
 		chain_upatch_tag(UPATCH_TYPE_JAVA, false),
 	};
@@ -67,9 +67,9 @@ static void upatch_tags_are_distinct(void)
 		     "shirudo-node-unload");
 	EXPECT_STREQ(chain_upatch_tag(UPATCH_TYPE_PHP, false),
 		     "shirudo-php-unload");
-	EXPECT_FALSE(chain_upatch_tag(6, true));
-	EXPECT_FALSE(chain_upatch_tag(7, false));
-	EXPECT_FALSE(chain_upatch_tag(8, true));
+	EXPECT_FALSE(chain_upatch_tag(UPATCH_TYPE_PLAIN_BPF, true));
+	EXPECT_FALSE(chain_upatch_tag(UPATCH_TYPE_PHP + 1, false));
+	EXPECT_FALSE(chain_upatch_tag(UPATCH_TYPE_PHP + 2, true));
 }
 
 /* The longest tag, with its NUL, the digest and a whole name. */
@@ -88,6 +88,36 @@ static void runtime_unload_event_hashes_its_documented_input(void)
 	memcpy(buf + sizeof(tag) + 32, name, UPATCH_NAME_MAX);
 	ASSERT_EQ(sha256_buffer(buf, sizeof(buf), want), 0);
 	ASSERT_EQ(chain_upatch_event(tag, name, payload, event), 0);
+	EXPECT_MEMEQ(event, want, sizeof(want));
+}
+
+/*
+ * The tag with its NUL, the cursor most significant byte first, the root
+ * and the tree ID without its NUL, cut at CHAIN_TREE_ID_MAX bytes.
+ */
+static void tree_leave_event_hashes_its_documented_input(void)
+{
+	static const char tag[] = "shirudo-tree-leave";
+	static const char id[] = "fleet-base";
+	__u8 buf[sizeof(tag) + 8 + 32 + CHAIN_TREE_ID_MAX] = {};
+	char longest[CHAIN_TREE_ID_MAX + 2];
+	__u8 root[32], want[32], event[32];
+
+	memset(root, 0x6d, sizeof(root));
+	memcpy(buf, tag, sizeof(tag));
+	buf[sizeof(tag) + 6] = 0x01;
+	buf[sizeof(tag) + 7] = 0x02;
+	memcpy(buf + sizeof(tag) + 8, root, sizeof(root));
+	memcpy(buf + sizeof(tag) + 40, id, strlen(id));
+	ASSERT_EQ(sha256_buffer(buf, sizeof(tag) + 40 + strlen(id), want), 0);
+	ASSERT_EQ(chain_tree_leave_event(id, 0x0102, root, event), 0);
+	EXPECT_MEMEQ(event, want, sizeof(want));
+
+	memset(longest, 't', sizeof(longest) - 1);
+	longest[sizeof(longest) - 1] = '\0';
+	memset(buf + sizeof(tag) + 40, 't', CHAIN_TREE_ID_MAX);
+	ASSERT_EQ(sha256_buffer(buf, sizeof(buf), want), 0);
+	ASSERT_EQ(chain_tree_leave_event(longest, 0x0102, root, event), 0);
 	EXPECT_MEMEQ(event, want, sizeof(want));
 }
 
@@ -159,6 +189,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(chain_events_hash_their_documented_input),
 	UNIT_CASE(upatch_tags_are_distinct),
 	UNIT_CASE(runtime_unload_event_hashes_its_documented_input),
+	UNIT_CASE(tree_leave_event_hashes_its_documented_input),
 	UNIT_CASE(chain_fold_extends_like_the_register),
 	UNIT_CASE(chain_log_anchor_appends_a_systemd_record),
 	{}

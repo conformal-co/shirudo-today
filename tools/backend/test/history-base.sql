@@ -42,8 +42,8 @@ INSERT INTO shirudo.expected_builds (version_id, note) VALUES
 -- the tree keys left for each record to fill in.
 CREATE TEMPORARY TABLE fixture (name String, body String);
 INSERT INTO fixture VALUES
-('a', '{"schema":"shirudo.keepalive/1","boot_id":"168d20a1-5011-4e1b-9924-d8b73c85aa4e","version_id":"d6d918ad22ff597579e6678bef75adca84d30f9661e0b7bbdbf534eebc138c1f","config_root":"1d8465c5b17838303fee92b3905420d294d2c22c576a0bdef0f69f190ed22807","kernel_release":"7.4.2","image_id":"fleet-os","image_version":"2026.11.1","image_root":"a3c3f1b0e4c2d7f09e3b6b2a8b1d5e7c4f6a9d0b2c8e1f3a5b7d9c0e2f4a6b8c","verdict":"ok","cond":5461,"flags":0,"tamper":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],@TREE@,"not_ok":0}'),
-('b', '{"schema":"shirudo.keepalive/1","boot_id":"9a6f14ea-0cc2-45e1-8e23-7b887120cf54","version_id":"d6d918ad22ff597579e6678bef75adca84d30f9661e0b7bbdbf534eebc138c1f","config_root":"ff2cbeff5d0e9c41a7b36f28d14ce09b73a5182e6fc40d97b5e2a1683c0f7ff8","kernel_release":"7.4.2","image_id":"fleet-os","image_version":"2026.11.1","image_root":null,"verdict":"ok","cond":5461,"flags":0,"tamper":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],@TREE@,"not_ok":0}');
+('a', '{"schema":"shirudo.keepalive/1","boot_id":"168d20a1-5011-4e1b-9924-d8b73c85aa4e","version_id":"d6d918ad22ff597579e6678bef75adca84d30f9661e0b7bbdbf534eebc138c1f","config_root":"1d8465c5b17838303fee92b3905420d294d2c22c576a0bdef0f69f190ed22807","kernel_release":"7.4.2","image_id":"fleet-os","image_version":"2026.11.1","image_root":"a3c3f1b0e4c2d7f09e3b6b2a8b1d5e7c4f6a9d0b2c8e1f3a5b7d9c0e2f4a6b8c","verdict":"ok","cond":21845,"flags":0,"tamper":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],@TREE@,"not_ok":0}'),
+('b', '{"schema":"shirudo.keepalive/1","boot_id":"9a6f14ea-0cc2-45e1-8e23-7b887120cf54","version_id":"d6d918ad22ff597579e6678bef75adca84d30f9661e0b7bbdbf534eebc138c1f","config_root":"ff2cbeff5d0e9c41a7b36f28d14ce09b73a5182e6fc40d97b5e2a1683c0f7ff8","kernel_release":"7.4.2","image_id":"fleet-os","image_version":"2026.11.1","image_root":null,"verdict":"ok","cond":21845,"flags":0,"tamper":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],@TREE@,"not_ok":0}');
 
 -- edge-swap is an edge node of its own configuration, so that it has no
 -- peers.
@@ -87,6 +87,11 @@ FROM (SELECT arrayJoin(arrayFlatten(arrayMap(g -> [
           ('core-01', 'b', 'core', g)], range(1, 5)))) AS r) AS x
 INNER JOIN fixture AS f ON f.name = r.2
 INNER JOIN tree_keys AS t ON t.path = r.3 AND t.generation = r.4;
+
+-- A mark another tenant holds for edge-01's key is that tenant's: it
+-- neither stops edge-01's history from growing nor fails its check 4.
+INSERT INTO shirudo.history_contradictions (tenant, ak_name, tree_id, seq, reason) VALUES
+('acme', '000bedge-01', 'fleet-long', 2, 'base');
 
 -- Round 1: windows from seq 0, held against the tree alone.
 INSERT INTO shirudo.checked (host_name, body, ok, ak_name, ak_public, reset_count, clock)
@@ -136,10 +141,10 @@ SYSTEM WAIT VIEW shirudo.node_status_mv;
 SELECT 'round 4';
 SELECT node_id, status, failed_check, log[4], log[6], log[7] FROM shirudo.node_status ORDER BY node_id;
 SELECT 'marks';
-SELECT n.node_id, m.tree_id, m.seq, m.reason
+SELECT n.node_id, m.tenant, m.tree_id, m.seq, m.reason
 FROM shirudo.history_contradictions AS m
 INNER JOIN shirudo.node_status AS n ON n.ak_name = m.ak_name
-ORDER BY n.node_id;
+ORDER BY n.node_id, m.tenant;
 
 -- An operator clears both marks, as the backend documentation says.
 -- edge-liar's next refresh starts a gap and it passes; edge-swap's
@@ -156,7 +161,7 @@ SELECT 'cleared';
 SELECT node_id, status, failed_check, log[4], log[6], log[7] FROM shirudo.node_status
 WHERE node_id IN ('edge-liar', 'edge-swap') ORDER BY node_id;
 SELECT 'marks';
-SELECT n.node_id, m.tree_id, m.seq, m.reason
+SELECT n.node_id, m.tenant, m.tree_id, m.seq, m.reason
 FROM shirudo.history_contradictions AS m
 INNER JOIN shirudo.node_status AS n ON n.ak_name = m.ak_name
 ORDER BY n.node_id;

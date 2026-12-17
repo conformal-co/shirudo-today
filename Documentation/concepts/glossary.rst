@@ -43,7 +43,7 @@ it.
       :doc:`/concepts/upatches-and-packages`.
 
    attestation key
-      The TPM key that signs evidence: a restricted ECDSA P-256 signing
+      The TPM key that signs evidence: a restricted ECDSA P-384 signing
       key, created as a primary under the endorsement hierarchy from a
       fixed template, so the same TPM always yields the same key.
       ``shirudo attest`` creates it for each run and flushes it
@@ -167,7 +167,7 @@ it.
       enforcement programs compare against: the devices of the private
       bpffs and of ``/run/shirudo``, the ``.bpf`` keyring and the enrolled key
       serials, the runtime image's root hash, the NV index and its writer
-      key, the endorsement key's name for TPM sessions and the
+      key, the session key's name for TPM sessions and the
       ``.dm-verity`` keyring.
       ``init`` freezes it before the admission gates attach, so userspace
       cannot change it afterwards. See :doc:`/internals/enforcement`.
@@ -202,7 +202,7 @@ it.
    map export
       The periodic export of upatch map contents.
       ``shirudo-map-export.timer`` runs ``shirudo upatch map --all`` about
-      every five seconds, which reads the maps of every loaded upatch,
+      every 60 seconds, which reads the maps of every loaded upatch,
       runs their serializers and decoders, and sends the records to the
       destinations that the config image's ``map_export`` settings name.
       See :doc:`/operate/run/telemetry`.
@@ -362,9 +362,9 @@ it.
 
    ``shirudo-build``
       The operator-only helper that the core ``shirudo`` binary executes
-      for ``build``, ``bpm build``, ``bpm push``, ``bpm tree append``,
-      ``bpm tree show``, ``bpm config update``, ``image build``, ``image verify`` and ``keys
-      vouch``. It links the signer, runs clang and runs ``veritysetup``.
+      for ``build``, ``bpm build``, ``bpm push``, ``bpm tree create``,
+      ``bpm tree append``, ``bpm tree show``, ``bpm config update``,
+      ``image build``, ``image verify`` and ``keys vouch``. It links the signer, runs clang and runs ``veritysetup``.
       The operator package installs it and the target package does not.
       See :doc:`/concepts/operator-and-target`.
 
@@ -467,7 +467,7 @@ it.
       overall status of ``ok``, ``degraded``, ``reboot-pending``,
       ``init-pending``, ``lsm-off`` or ``tampered``, and ``OK``, ``WARN``
       or ``ALERT`` for each condition. ``shirudo attest verify`` ends with
-      ``verdict: ok`` or ``verdict: fail``. See :doc:`/operate/run/read-status`.
+      ``Verdict: OK`` or ``Verdict: FAIL``. See :doc:`/operate/run/read-status`.
 
    vouch
       A detached CMS signature by a trusted key over the prefix

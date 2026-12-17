@@ -2,11 +2,12 @@
 /*
  * Copyright (c) 2026 Authors of shirudo
  *
- * What util/tpm_wire.c hands SHA-256, modelled as any result, for every
- * length a caller can pass: the policy digests, PolicyPCR's for every mask
- * and the register's for every count of PCR values, the object, NV and
- * qualified names, cpHash and the writer's authorization hash only whole
- * inputs into whole outputs, and a nonce of 1 to 64 bytes.
+ * What util/tpm_wire.c hands SHA-256 and SHA-384, modelled as any result,
+ * for every length a caller can pass: the policy digests, PolicyPCR's for
+ * every mask and the register's for every count of PCR values, the object,
+ * NV and qualified names, an endorsement key's name of either hash, cpHash
+ * and the writer's authorization hash only whole inputs into whole
+ * outputs, and a nonce of 1 to 64 bytes.
  */
 
 #include "proof.h"
@@ -49,6 +50,14 @@ int sha256_buffer(const void *data, size_t len, __u8 out[32])
 	return any_result();
 }
 
+int sha384_buffer(const void *data, size_t len, __u8 out[48])
+{
+	__CPROVER_assert(__CPROVER_r_ok(data, len), "hashes only its input");
+	__CPROVER_assert(__CPROVER_w_ok(out, 48), "a SHA-384 digest's room");
+	__CPROVER_havoc_slice(out, 48);
+	return any_result();
+}
+
 int hmac_sha256(const __u8 *key, size_t key_len, const void *data,
 		size_t len, __u8 out[32])
 {
@@ -63,6 +72,25 @@ int aes128_cfb_encrypt(const __u8 key[16], const __u8 *in, size_t len,
 		       __u8 *out)
 {
 	__CPROVER_assert(__CPROVER_r_ok(key, 16) && __CPROVER_r_ok(in, len) &&
+			 __CPROVER_w_ok(out, len), "encrypts only its input");
+	__CPROVER_havoc_slice(out, len);
+	return any_result();
+}
+
+int hmac_sha384(const __u8 *key, size_t key_len, const void *data,
+		size_t len, __u8 out[48])
+{
+	__CPROVER_assert(__CPROVER_r_ok(key, key_len) &&
+			 __CPROVER_r_ok(data, len), "MACs only its input");
+	__CPROVER_assert(__CPROVER_w_ok(out, 48), "a MAC's room");
+	__CPROVER_havoc_slice(out, 48);
+	return any_result();
+}
+
+int aes256_cfb_encrypt(const __u8 key[32], const __u8 *in, size_t len,
+		       __u8 *out)
+{
+	__CPROVER_assert(__CPROVER_r_ok(key, 32) && __CPROVER_r_ok(in, len) &&
 			 __CPROVER_w_ok(out, len), "encrypts only its input");
 	__CPROVER_havoc_slice(out, len);
 	return any_result();
@@ -97,6 +125,27 @@ static void policies(void)
 		return;
 }
 
+/* A name of SHA-256 leaves the 16 bytes past it alone. */
+static void ek_name(size_t len)
+{
+	__u8 *public = any_bytes(len), *name = any_bytes(TPM_EK_NAME_LEN);
+	__u8 past = name[TPM_NAME_LEN];
+	size_t name_len;
+	__u16 alg;
+
+	if (tpm_ek_name(public, len, name, &name_len))
+		return;
+	alg = get_be16(name);
+	__CPROVER_assert(len >= 4 && alg == get_be16(public + 2) &&
+			 ((alg == TPM_ALG_SHA256 && name_len == TPM_NAME_LEN) ||
+			  (alg == TPM_ALG_SHA384 &&
+			   name_len == TPM_EK_NAME_LEN)),
+			 "an endorsement key's name of SHA-256 or SHA-384");
+	__CPROVER_assert(name_len == TPM_EK_NAME_LEN ||
+			 name[TPM_NAME_LEN] == past,
+			 "and no byte past a name of SHA-256");
+}
+
 static void names(void)
 {
 	__u8 *name = any_bytes(TPM_NAME_LEN);
@@ -104,6 +153,7 @@ static void names(void)
 
 	if (!tpm_object_name(any_bytes(len), len, name))
 		__CPROVER_assert(len >= 4, "a public area of type and name hash");
+	ek_name(len);
 	if (!tpm_writer_auth_hash(any_bytes(64), nonce_len, digest(),
 				  digest()))
 		__CPROVER_assert(nonce_len && nonce_len <= 64,

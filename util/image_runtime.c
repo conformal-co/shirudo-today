@@ -47,6 +47,7 @@
 #include "malloc.h"
 #include "log.h"
 #include "paths.h"
+#include "runtime_entry.h"
 #include "seal.h"
 #include "tpm.h"
 
@@ -77,6 +78,7 @@ struct image_context {
 	int candidate_fd;
 	struct config_certificate certificates[KEYS_MAX];
 	int config_state;	/* what current_config() refused status with */
+	char command[48];	/* the running command, for messages */
 	bool loaded;
 	bool boot_keys_open;
 	bool boot_target_valid;
@@ -106,7 +108,6 @@ static int reject_overrides(void)
 		"SHIRUDO_EVENTLOG_PATH",
 		"SHIRUDO_EVENTLOG_PENDING_PATH",
 		"SHIRUDO_INITRD_RELEASE",
-		"SHIRUDO_SYSROOT",
 		"TSS2_LOGFILE",
 		"SSLKEYLOGFILE",
 	};
@@ -297,7 +298,6 @@ static void close_config_certificates(void)
 static int read_config_certificate(size_t index, dev_t device)
 {
 	struct config_certificate *key = &image.certificates[index];
-	char algorithm[32];
 	int fd, ret;
 	size_t i;
 
@@ -308,9 +308,7 @@ static int read_config_certificate(size_t index, dev_t device)
 	close(fd);
 	if (!ret)
 		ret = cert_read_der(key->der, key->size, &key->parsed);
-	if (!ret)
-		ret = cert_key_algorithm(&key->parsed, algorithm, sizeof(algorithm));
-	if (!ret && strcmp(algorithm, "ML-DSA-87"))
+	if (!ret && !cert_is_mldsa87(&key->parsed))
 		ret = -EKEYREJECTED;
 	if (!ret)
 		ret = cert_pubkey_digest(&key->parsed, key->fingerprint);
@@ -365,6 +363,8 @@ static int load_runtime_config(bool trusted_boot)
 		return -errno;
 	if (!trusted_boot) {
 		ret = runtime_observed(root.st_dev);
+		if (!ret)
+			ret = shirudo_runtime_entry_check(RUNTIME_DIR);
 		if (ret)
 			return ret;
 	}
@@ -447,6 +447,12 @@ static int mount_runtime(bool trusted_boot)
 		step = "inspect runtime dm-verity mapping";
 		ret = dm_verity_inspect("shirudo-runtime", &opened.image,
 					&device);
+		if (ret == -EKEYREJECTED &&
+		    !dm_verity_remove_incomplete("shirudo-runtime")) {
+			ret = dm_verity_create(&opened, "shirudo-runtime",
+					       &device);
+			created = !ret;
+		}
 	}
 	if (!ret) {
 		step = "verify runtime image";
@@ -457,6 +463,8 @@ static int mount_runtime(bool trusted_boot)
 		ret = dm_verity_mount(&device, RUNTIME_DIR,
 				      true);
 	}
+	if (!ret && !trusted_boot)
+		ret = shirudo_runtime_entry_bind(RUNTIME_DIR, &device);
 	if (ret && created) {
 		cleanup = dm_verity_remove(&device, false);
 		if (cleanup)
@@ -555,11 +563,23 @@ static int collect_mapping(const char *name, dev_t device, void *ctx)
 		.hash_loop_fd = -1,
 	};
 	const dev_t *active = ctx;
+	const char *root = name;
+	__u8 digest[32];
 	int ret;
 
-	if (device == *active ||
-	    device_observed(device, NULL, DEVICE_CONFIG))
+	if (device == *active)
 		return 0;
+	if (device_observed(device, NULL, DEVICE_CONFIG)) {
+		if (str_skip_prefix(&root, "shirudo-config-") &&
+		    !hex_decode(root, digest, sizeof(digest))) {
+			ret = dm_verity_remove_incomplete(name);
+			if (ret && ret != -ENXIO && ret != -ENODEV &&
+			    ret != -EKEYREJECTED)
+				pr_warn("image: cannot remove incomplete mapping %s: %s",
+					name, strerror(-ret));
+		}
+		return 0;
+	}
 	if (strscpy(retired.name, name, sizeof(retired.name)) < 0)
 		return -ENAMETOOLONG;
 	retired.device = device;
@@ -715,6 +735,8 @@ static int prepare_config(struct image_context *current,
 		return ret;
 	ret = dm_verity_inspect(name, &current->candidate.image,
 				device);
+	if (ret == -EKEYREJECTED && !dm_verity_remove_incomplete(name))
+		ret = -ENXIO;
 	if (ret == -ENXIO || ret == -ENODEV || ret == -ENOENT) {
 		ret = dm_verity_create(&current->candidate, name,
 				       device);
@@ -804,6 +826,13 @@ static int activate_boot(void *ctx,
 	return activate_config(ctx, true);
 }
 
+static const char *update_command(void *ctx)
+{
+	const struct image_context *context = ctx;
+
+	return context->command[0] ? context->command : "image";
+}
+
 static const struct config_update_ops update_ops = {
 	.boot_identity = boot_identity,
 	.pcr_read = pcr_read,
@@ -812,6 +841,7 @@ static const struct config_update_ops update_ops = {
 	.activate = activate_update,
 	.seal = seal_fd,
 	.lock_wait_ms = 30 * 1000,
+	.command = update_command,
 };
 
 static const struct config_update_ops boot_ops = {
@@ -942,7 +972,7 @@ int image_boot_keys(struct trusted_set *set)
 		return boot_keys_error("mount runtime", ret);
 	ret = enroll_config_keys();
 	if (ret)
-		return boot_keys_error("enrol config certificate", ret);
+		return boot_keys_error("enroll config certificate", ret);
 	ret = open_update();
 	if (ret)
 		return boot_keys_error("open config update state", ret);
@@ -1079,7 +1109,9 @@ int image_boot_complete(void)
 	struct config_update_record record;
 	int ret;
 
-	ret = config_update_read(&image.update, &record);
+	ret = shirudo_runtime_entry_check(RUNTIME_DIR);
+	if (!ret)
+		ret = config_update_read(&image.update, &record);
 	if (!ret)
 		ret = config_mount_check(&record);
 	if (!ret)
@@ -1115,10 +1147,45 @@ static int status_config(int state)
 	return 0;
 }
 
-int image_enter(const char *command, int argc, const char **argv)
+/* An option whose value a target takes only from its authenticated images. */
+static const char *operator_option(const char *arg)
 {
+	if (str_has_prefix(arg, "--keys-dir"))
+		return "--keys-dir";
+	if (str_has_prefix(arg, "--cert"))
+		return "--cert";
+	if (str_has_prefix(arg, "--tcti"))
+		return "--tcti";
+	return NULL;
+}
+
+static bool refuse_operator_option(const char *command, int argc,
+				   const char **argv)
+{
+	const char *sub = argc > 1 && argv[1][0] != '-' ? argv[1] : NULL;
+
+	for (int i = 1; i < argc; i++) {
+		const char *name = operator_option(argv[i]);
+
+		if (!name)
+			continue;
+		pr_err("%s%s%s: %s is refused on a target, which takes keys and TPM settings only from its authenticated images",
+		       command, sub ? " " : "", sub ? sub : "", name);
+		return true;
+	}
+	return false;
+}
+
+static int image_gate(const char *command, int argc, const char **argv)
+{
+	const char *sub = argc > 1 && argv[1][0] != '-' ? argv[1] : NULL;
 	struct identity identity;
 	int mode, ret;
+
+	if (strsprintf(image.command, sizeof(image.command), "%s%s%s",
+		       command, sub ? " " : "", sub ? sub : "") < 0 &&
+	    strscpy(image.command, command, sizeof(image.command)) < 0)
+		image.command[0] = '\0';
 
 	if (!strcmp(command, "image") && argc > 1 &&
 	    (!strcmp(argv[1], "build") || !strcmp(argv[1], "verify") ||
@@ -1145,12 +1212,8 @@ int image_enter(const char *command, int argc, const char **argv)
 	ret = load_runtime_config(false);
 	if (ret)
 		return ret;
-	for (int i = 1; i < argc; i++) {
-		if (str_has_prefix(argv[i], "--keys-dir") ||
-		    str_has_prefix(argv[i], "--cert") ||
-		    str_has_prefix(argv[i], "--tcti"))
-			return -EPERM;
-	}
+	if (refuse_operator_option(command, argc, argv))
+		return 1;
 	if (!strcmp(command, "image"))
 		return open_update();
 	ret = current_config();
@@ -1159,6 +1222,16 @@ int image_enter(const char *command, int argc, const char **argv)
 	     ret == -EKEYREJECTED))
 		return status_config(ret);
 	return ret;
+}
+
+int image_enter(const char *command, int argc, const char **argv)
+{
+	int ret = image_gate(command, argc, argv);
+
+	if (ret >= 0)
+		return ret;
+	pr_err("%s: image state: %s", update_command(&image), strerror(-ret));
+	return 1;
 }
 
 int image_config_state(__u8 root[32])
@@ -1174,9 +1247,57 @@ int image_config_state(__u8 root[32])
 	return image.config_state;
 }
 
+int image_config_next_boot(__u8 root[32])
+{
+	struct config_update_record record;
+	struct config_update_target staged;
+	int ret;
+
+	if (image.update.lock_fd < 0)
+		return -ENODEV;
+	ret = config_update_read(&image.update, &record);
+	if (ret)
+		return ret;
+	ret = config_update_next_boot(&image.update, &record, &staged);
+	if (ret == 1)
+		memcpy(root, staged.root_hash, 32);
+	return ret;
+}
+
+/* A host without activation state, before init or an operator's. */
+static int image_status_absent(bool json)
+{
+	static const char *const keys[] = {
+		"root_hash", "next_boot_root_hash", "pcr", "sequence",
+		"reset_count", "restart_count", "activation_pending",
+		"consistent",
+	};
+	char buffer[256];
+	struct json_emit emit = {
+		.buf = buffer,
+		.cap = sizeof(buffer),
+	};
+
+	if (!json) {
+		printf("%-22s %s\n", "Present:", "no");
+		return 0;
+	}
+	json_obj_open(&emit);
+	json_kv_int(&emit, "schema", 1);
+	json_kv_bool(&emit, "present", false);
+	for (size_t i = 0; i < ARRAY_SIZE(keys); i++)
+		json_kv_null(&emit, keys[i]);
+	json_obj_close(&emit);
+	if (emit.err)
+		return emit.err;
+	puts(buffer);
+	return 0;
+}
+
 int image_status(bool json)
 {
-	struct config_update_record record, staged;
+	struct config_update_record record;
+	struct config_update_target staged;
 	char buffer[768], root[65], next_root[65];
 	struct json_emit emit = {
 		.buf = buffer,
@@ -1185,35 +1306,39 @@ int image_status(bool json)
 	int ret;
 
 	if (image.update.lock_fd < 0)
-		return -ENODEV;
+		return image_status_absent(json);
 	ret = config_update_read(&image.update, &record);
 	if (ret)
 		return ret;
-	ret = config_update_stage_read(&image.update, &staged);
-	if (ret && ret != -ENOENT)
+	ret = config_update_next_boot(&image.update, &record, &staged);
+	if (ret < 0)
 		return ret;
-	if (ret == -ENOENT)
-		next_root[0] = 0;
+	if (ret == 1)
+		hex_encode(staged.root_hash, 32, next_root);
 	else
-		hex_encode(staged.target.root_hash, 32, next_root);
+		next_root[0] = 0;
 	hex_encode(record.target.root_hash, 32, root);
-	ret = record.pending ? -EINPROGRESS : current_config();
+	/* A pending selection is checked by the next boot's init. */
+	ret = record.pending ? 0 : current_config();
 	if (!json) {
-		printf("%-22s %s\n", "Config root hash:", root);
+		printf("%-22s %s\n", "Root hash:", root);
 		printf("%-22s %s\n", "Next boot root hash:",
 		       next_root[0] ? next_root : "none");
 		printf("%-22s %d\n", "PCR:", record.pcr);
 		printf("%-22s %lld\n", "Sequence:", (long long)record.sequence);
-		printf("%-22s %lld\n", "TPM reset count:",
+		printf("%-22s %lld\n", "Reset count:",
 		       (long long)record.reset_count);
 		printf("%-22s %lld\n", "Restart count:",
 		       (long long)record.restart_count);
-		printf("%-22s %s\n", "Pending:", record.pending ?
+		printf("%-22s %s\n", "Activation pending:", record.pending ?
 		       "yes, until the next reboot" : "no");
-		printf("%-22s %s\n", "Consistent:", ret ? "no" : "yes");
+		printf("%-22s %s\n", "Consistent:", record.pending ?
+		       "not checked while pending" : ret ? "no" : "yes");
 		return ret;
 	}
 	json_obj_open(&emit);
+	json_kv_int(&emit, "schema", 1);
+	json_kv_bool(&emit, "present", true);
 	json_kv_string(&emit, "root_hash", root);
 	if (next_root[0])
 		json_kv_string(&emit, "next_boot_root_hash", next_root);
@@ -1223,8 +1348,11 @@ int image_status(bool json)
 	json_kv_int(&emit, "sequence", record.sequence);
 	json_kv_int(&emit, "reset_count", record.reset_count);
 	json_kv_int(&emit, "restart_count", record.restart_count);
-	json_kv_bool(&emit, "pending", record.pending);
-	json_kv_bool(&emit, "consistent", !ret);
+	json_kv_bool(&emit, "activation_pending", record.pending);
+	if (record.pending)
+		json_kv_null(&emit, "consistent");
+	else
+		json_kv_bool(&emit, "consistent", !ret);
 	json_obj_close(&emit);
 	if (emit.err)
 		return emit.err;
@@ -1257,7 +1385,8 @@ int image_update(const char *prefix)
 	if (!ret)
 		ret = mkdir_owned(IMAGE_CACHE_DIR);
 	if (!ret)
-		ret = image_cache_fetch(prefix, &target, verify_config_root, &image);
+		ret = image_cache_fetch(IMAGE_CACHE_DIR, prefix, &target,
+					verify_config_root, &image);
 	if (!ret)
 		ret = config_update_begin(&image.update, &target,
 					  image.bootstrap.pcr);
@@ -1275,7 +1404,8 @@ int image_stage(const char *prefix)
 	if (!ret)
 		ret = mkdir_owned(IMAGE_CACHE_DIR);
 	if (!ret)
-		ret = image_cache_fetch(prefix, &target, verify_config_root, &image);
+		ret = image_cache_fetch(IMAGE_CACHE_DIR, prefix, &target,
+					verify_config_root, &image);
 	if (!ret)
 		ret = prepare_config(&image, &target, CONFIG_PREPARE_STAGE);
 	if (!ret)

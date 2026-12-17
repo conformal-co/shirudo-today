@@ -10,7 +10,7 @@ maps, arenas and serializers, how a Lua decoder turns that state into
 telemetry, what a program can miss or cannot rely on, and how to test
 the memory ordering that programs on several CPUs rely on. It also
 covers how a Java agent, and a runtime patch for Python, Node.js or
-PHP, ships as an upatch.
+PHP, ships as a upatch.
 
 .. toctree::
    :titlesonly:

@@ -40,8 +40,11 @@ Registry requests
        and signature, in full. A target that is behind the segment the
        reference names also fetches each sealed segment back to the one
        its last applied operation lies in, twice: once on the walk back,
-       once to apply it. A upatch the tree adds is fetched once,
-       manifest and blob, and cached by its layer digest.
+       once to apply it. A target that joins fetches the snapshot the
+       segment names in place of the sealed segments, a manifest and
+       one blob of at most 4096 operations and 8 MiB. A upatch the
+       tree adds is fetched once, manifest and blob, and cached by its
+       layer digest.
    * - ``bpm upgrade``
      - Nothing until the cached index lists a newer version of an
        installed package. Then the package manifest and the whole
@@ -97,9 +100,16 @@ Staged rollouts
 - A tree publication, a segment, holds at most 512 operations.
   ``bpm tree append`` seals the segment when it holds ``--segment-ops``
   operations, 64 by default, or when the new ones would not fit, and
-  starts one that names it by digest. A target that is behind fetches
-  the sealed segments back to its position, up to the walk limit of
-  :ref:`upatch-tree-limits`.
+  starts one that names it by digest and, with it, a snapshot of the
+  operations still in effect. A target that is behind fetches the
+  sealed segments back to its position, up to the walk limit of
+  :ref:`upatch-tree-limits`; one that joins loads the snapshot, so the
+  cost of a join follows the upatches in effect and not the tree's age.
+- A tree holds at most 4096 operations in effect. ``bpm tree append``
+  refuses an ``add`` past that and always takes a ``delete``. Their
+  snapshot is one document of at most 8 MiB, about 2 KiB an operation
+  at that count; operations with long selectors fill it sooner, and
+  the append refuses the one that would pass it.
 
 :doc:`/operate/run/deliver-packages` sets up repositories and the tree.
 
@@ -117,8 +127,8 @@ waits 10 seconds by default and is retried 3 times. See
 One target
 ----------
 
-shirudo sets no limit on the number of upatches a target loads. The limits
-below decide how far one target goes.
+A target holds at most 4096 loaded upatches. The time of a load and the
+limits below decide how far one target goes before that.
 
 shirudo limits
 ~~~~~~~~~~~~~~
@@ -130,6 +140,20 @@ shirudo limits
    * - Item
      - Limit
      - When it is reached
+   * - Loaded upatches
+     - 4096 at once.
+     - A load of one more refuses ``upatches_full`` before it changes
+       anything, and ``bpm tree sync`` stops at that operation.
+   * - Load time
+     - No limit. A load that ``bpm tree sync`` applies took 2.84 s with
+       no upatch loaded and 2.89 s with 700 loaded, in a guest of 2
+       CPUs with a software TPM: about 5 minutes for 100 upatches and
+       47 minutes for 1000. The guest was about 90% idle meanwhile: a
+       load is about 460 TPM commands, most of them the context swaps
+       of the kernel's resource manager around each command shirudo
+       sends. No figure exists for a hardware TPM.
+     - A node that joins a tree applies its operations one at a time
+       under the bpm lock.
    * - Boot restore
      - The init record of a boot grows with the restored set: about
        1.9 KiB, plus 95 bytes and the name for every restored upatch, in
@@ -146,10 +170,11 @@ shirudo limits
        ``eventlog_full`` first. See U6 in the
        :doc:`/security/threat-model`.
    * - ``upatch list --json``
-     - 64 KiB, 162 bytes plus the name per upatch: about 360 upatches with
-       20-character names.
-     - ``upatch list: json encode failed``, exit status 1. The text
-       listing has no limit.
+     - 8 MiB, about 170 bytes plus the name per upatch: some 44,000
+       upatches with 20-character names, more than the packages below
+       can hold.
+     - ``upatch list: cannot encode the JSON: <error>``, exit status 1.
+       The text listing has no limit.
    * - ``shirudo status --json``
      - 8 MiB
      - ``status: json encode failed``

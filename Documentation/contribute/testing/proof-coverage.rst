@@ -578,44 +578,60 @@ Package tree
        ``tree_selector_free()``, ``tree_text()``
      - 0 or 1 pairs, every limit, allocations allowed to fail
      - ``-E2BIG`` exactly at the limit with nothing changed; a copy owns
-       its arrays, a failed one holds nothing; text without controls
+       its arrays and leaves its source's as they were, a failed one
+       holds nothing; text without controls
    * - ``bpm-tree-reader``
      - ``tree_map_pair()``, ``tree_take_operation()``,
        ``tree_publication_check()``
      - Every pair and operation, into an empty or a full publication;
-       every base and head with 0 or 1 operation at any seq, and a
-       parent and segment keys of every content the parser leaves
+       every base and head with 0 or 1 operation at any seq, a
+       parent, segment keys and a snapshot of every content the parser
+       leaves, and up to two accepted trees of one byte each, or a count
+       out of range
      - A key taken once, with a value, below its limit; an operation
        taken exactly when whole and with room; a publication accepted
-       exactly with a parent that is none or a ``sha256:`` digest, a
+       exactly with a parent that is none or a ``sha256:`` digest,
+       accepted trees that are tree IDs of other trees, each once, a
        base of 0 without the segment keys or a later one with an
-       operation, a ``sha256:`` digest and a root of 64 hex digits, and
-       operations that run from the base to the head
+       operation, a ``sha256:`` digest and a root of 64 hex digits, a
+       snapshot named only past base 0, by a ``sha256:`` digest and
+       with ``TREE_MAX_LIVE_OPS`` operations at most, and operations
+       that run from the base to the head
    * - ``bpm-tree-manifest``
-     - ``bpm_tree_manifest()``, ``tree_manifest_canonical()``, against
-       ``bpm_oci_parse_manifest()``
+     - ``bpm_tree_manifest()``, ``tree_manifest_canonical()``,
+       ``bpm_tree_snapshot_manifest()`` and ``tree_snapshot_layer()``,
+       against ``bpm_oci_parse_manifest()``
      - Payload and signature layers of fixed digests and sizes of 0 and
-       0, 1 and 4096, and 2\ :sup:`63` - 1 and 1; the SHA-256 of the
-       empty config a stub
+       0, 1 and 4096, and 2\ :sup:`63` - 1 and 1, a snapshot document
+       of the first size of each; SHA-256 a stub
      - The manifest bpm tree append writes reads back as its two
        layers, and a node takes it as their canonical form; the layers
-       swapped, or two payloads in the publisher's own form, refused
+       swapped, or two payloads in the publisher's own form, refused.
+       The manifest of a snapshot reads back as its one layer and is
+       taken under the digest it hashes to, refused under another, and
+       a publication's manifest is refused as a snapshot's
    * - ``bpm-tree-reserve``
      - ``tree_operations_reserve()``, the allocator a stub that may fail
-     - Every count and capacity up to ``TREE_MAX_OPS``
+     - Every count and capacity under every limit from 1 to
+       ``TREE_MAX_LIVE_OPS``, the ``TREE_MAX_OPS`` of a publication
+       among them
      - Room kept as it is; a full array grown to 16 operations or twice
-       its size, never past ``TREE_MAX_OPS``, with one more slot free;
-       ``-E2BIG`` at ``TREE_MAX_OPS`` and ``-ENOMEM`` without memory,
+       its size, never past the limit, with one more slot free;
+       ``-E2BIG`` at the limit and ``-ENOMEM`` without memory,
        nothing changed then
    * - ``bpm-tree-follows``
-     - ``tree_publication_follows()``, ``tree_segment_precedes()``,
+     - ``tree_publication_follows()``, ``tree_publication_expected()``,
+       ``tree_publication_accepts()``, ``tree_segment_precedes()``,
        ``tree_walk_within()``
      - Every sequence number and generation; strings up to 2 bytes
      - Refuses exactly a publication of another tree, of an earlier
        generation unless the same manifest, naming another parent when
        the next generation, or with its head before the node's cursor;
        asks for a walk exactly when one it accepts starts past the
-       cursor, or past 0 without a state. A step of the walk accepts
+       cursor, or past 0 without a state. A subscription that names a
+       tree accepts exactly a publication of it, and one that names
+       none accepts any. A publication accepts nodes from exactly the
+       trees it lists, of up to two. A step of the walk accepts
        exactly the segment the successor names, of its tree, ending at
        its base and of a lower generation. The walk is allowed exactly
        ``TREE_MAX_JOIN_OPS`` operations back from 0 and
@@ -638,9 +654,13 @@ Package tree
      - The full command with 0 or 1 operation at any base, every pending
        state, selector answer, install answer and first failing I/O
        call, or no failure; a publication past the cursor asks for a walk
-       the registry cannot serve. Names have one byte, and the previous
-       root and the history roots the outcomes record holds at the cursor
-       and at any other seq have 32 symbolic bytes each.
+       the registry cannot serve. A node without a state gets
+       publications that name no snapshot and no state records a join,
+       so a join through a snapshot is not covered. A publication accepts nodes from up
+       to two trees, or holds a count no publication may. Names have one
+       byte, and the previous root and the history roots the outcomes
+       record holds at the cursor and at any other seq have 32 symbolic
+       bytes each.
      - Writes match the C restatement of the Lean model
        ``Shirudo.TreeSync`` in ``bpm-tree-sync-model.c`` in order, the
        cut of the outcomes record, each outcome line with its code and
@@ -649,7 +669,10 @@ Package tree
        or prefix is not the node's history writes nothing past the cut;
        nothing is written after a failure or a refusal, every expected
        write happens when nothing fails, and sync refuses exactly what
-       the model refuses
+       the model refuses, a publication of another tree than the
+       subscription names included. The harness also checks that
+       per-upatch status is updated before the cursor commits a matched
+       operation.
    * - ``bpm-tree-sync-application``
      - ``cmd_bpm_tree_sync()``
      - Two operations with no pending record; every selector answer
@@ -690,6 +713,69 @@ Package tree
        one, cursor, tree ID,
        manifest, recorded head and base, both projection roots and the
        history root match the independent recovery model
+   * - ``bpm-tree-leave-model``
+     - ``tree_leave_run()``, with the scan of the artifact cache, the
+       unloads, the ``tree_leave`` measurement, the mark and the commit
+       under it
+     - Every state a recorded leave can stop in, with the tree's
+       directory there or gone, a leftover of the rename or none and
+       the state of the tree joined written or not, readable or not; a
+       record that names the snapshot of its join or none; a
+       cache of two artifacts in either order, each loaded as the tree
+       loaded it, loaded with another payload, not loaded, not loaded
+       and still archived as the tree loaded it, an unload directive, a
+       blob that is no upatch, one that is no longer the bytes its name
+       addresses or one that cannot be read; a state that says where
+       the node synced the tree or not, and a registry there that
+       serves the tree and each artifact or not, as one publication;
+       a node that joined the tree it leaves through a snapshot or
+       not, with each artifact named by that snapshot or by the
+       segment, and the snapshot served or not;
+       every first failing call or none, the read of what is loaded
+       under an artifact's name among them, and a second run that
+       nothing fails
+     - Unloads exactly what the tree loaded, in name order, each once,
+       and removes an archive the tree left without a load, before the
+       leave is measured; on a damaged artifact reads the tree again
+       only where the state says, from the segment the node joined at
+       and no segment before it, and the snapshot of that segment only
+       for a node that joined through one, writes to the cache only a
+       damaged artifact, as the bytes its name addresses and before
+       anything is unloaded or measured, and goes on as with a whole
+       cache once the registry served the tree, that snapshot and every
+       damaged artifact; fails with nothing unloaded or measured while
+       one is still damaged, which without a failing call is one the
+       registry did not serve, or one of a tree or snapshot it did not;
+       measures the leave once, and not
+       again when it is this boot's last tree record; marks the tree as
+       left only once the leave is measured, renames the directory away
+       only once it is marked, writes the state of the tree joined, at
+       the segment the record names, a cursor of 0 and the join through
+       the snapshot the record names, not begun, or none, only once that
+       directory is gone, and removes the record of the leave last,
+       with that state there; does nothing after a call that failed and
+       returns the failure; a run that finds the state of the tree
+       joined only removes the record; a second run ends with the left
+       tree's directory and the record gone, the node on the tree
+       joined, nothing of the left tree loaded and the leave measured
+       as often as one run would have. A run whose eventlog append failed after
+       its extend has no second run
+   * - ``bpm-tree-leave-point``
+     - ``tree_leave_point()``
+     - Every state, in a join through a snapshot that is not finished
+       or not; a pending record at any ``seq``, none or one that cannot
+       be read; a tree eventlog that replays to the state's root, to
+       the root after the pending operation or to another, or that is
+       absent or unreadable; either answer of this boot's eventlog or
+       its failure. The state's root has 32 symbolic bytes.
+     - The leave is at the state's generation, cursor and root unless
+       a sync left an operation in flight past the cursor it moves,
+       ``join_cursor`` during a join and ``last_seq`` otherwise, and
+       the tree eventlog or this boot's eventlog holds it; the root is
+       then the one after that operation and the cursor its ``seq``,
+       which a leave during a join keeps at the state's; a tree
+       eventlog at another root or unreadable and a boot eventlog that
+       cannot say refuse the leave
    * - ``bpm-tree-overlap-model``
      - ``tree_selectors_disjoint()``, ``selector_covers()`` and the list,
        prefix and pair checks under them
@@ -744,6 +830,25 @@ Package tree
        upatch name and a sha256 digest; writes schema 1 and the
        operation's seq, id and digest once, which reads back as the
        operation's
+   * - ``bpm-tree-state-leaving``
+     - ``tree_leaving_parse()``, ``tree_leaving_write()``
+     - Any record ``json_parse()`` hands over and every leave of a tree
+       for another one with a generation and a cursor that are not
+       negative, a root of 64 hex digits and the generation, head and
+       manifest digest of the segment the join starts at, with the
+       snapshot of that join or none, tree IDs up to 8 bytes; the
+       emitter, the directory or the write failing. ``util/json.c`` is a
+       stub that passes keys and values, and ``bpm_package_name_ok()``
+       one that takes plain words
+     - Takes exactly a whole record of schema 1 that names two different
+       trees, with a generation and a cursor that are not negative, a
+       root of 64 hex digits and, of the tree joined, a generation and
+       a head that are not negative, a ``sha256:`` digest of 64 hex
+       digits and the snapshot of its join, a seq above 0 and at most
+       that head with a root of 64 hex digits and a ``sha256:`` digest,
+       or a seq of 0 with neither; writes schema 1, the leave's trees,
+       generation, cursor and root and those six once, which read back
+       as the leave's
    * - ``bpm-tree-state-replay``
      - ``tree_event_replay()``
      - Tree eventlogs of 0 to 3 lines of any records; the read or the
@@ -763,13 +868,14 @@ Package tree
    * - ``bpm-tree-writer``
      - ``tree_emit_publication()``, against ``tree_parse()`` and
        ``tree_publication_check()``
-     - Five fixed publications without operations: the first of a tree,
-       the last generation and sequence number, one past each, and one
-       without a tree ID
-     - Tree, generation, parent, base and head read back as written;
+     - Six fixed publications without operations: the first of a tree,
+       one that accepts nodes from two trees, the last generation and
+       sequence number, one past each, and one without a tree ID
+     - Tree, generation, parent, accepted trees, base and head read back
+       as written;
        the target reads up to generation and sequence number
        2\ :sup:`63` - 2 and refuses the three ``bpm tree append`` does
-       not write
+       not write. The first is what ``bpm tree create`` signs
 
 .. _cbmc-coverage-attestation:
 
@@ -794,6 +900,11 @@ Attestation, event logs, and TPM
      - A list is accepted exactly when it is decimal PCRs 0 to 23 apart
        by single commas, into the mask of those PCRs; a value exactly
        after a PCR to 23 and an equals sign
+   * - ``attest-ek-name``
+     - ``attest_parse_ek_name()``
+     - Lengths 0, 66 to 70 and 98 to 102
+     - Accepted exactly when the string is 68 or 100 hex digits, into
+       the 34 or 50 bytes they spell
    * - ``attest-name-digest``
      - ``attest_parse_name_digest()``
      - Lengths 64 to 70
@@ -816,6 +927,44 @@ Attestation, event logs, and TPM
        the certificate; the vouch admits that certificate under the
        member that signed it, and no other certificate of its length or
        longer; without memory nothing is written
+   * - ``attest-challenge``
+     - ``attest_challenge_parse()``
+     - Every length of document and every outcome of ``json_parse()``,
+       each member any string that fits its room
+     - A document past 16 KiB is refused unread; one is taken only as
+       ``shirudo-credential`` with every member present and the
+       endorsement key type ``rsa`` or ``ecc-p384``, as the result
+       names it; the key's name is 34 bytes for the first and 50 for
+       the second, the blob exactly 68 and 84, and the seed 1 to 256
+   * - ``enroll-instance-id``
+     - ``enroll_instance_id()``
+     - Every DMI board asset tag of 0 to 21 bytes
+     - Taken exactly when it is ``i-`` and 8 to 17 lowercase hex digits,
+       with or without one newline behind; what is taken is that text,
+       terminated
+   * - ``enroll-replies``
+     - ``enroll_challenge_parse()``, ``enroll_result_parse()``
+     - Every length of reply and every outcome of ``json_parse()``, each
+       member any string that fits its room; ``attest_challenge_parse()``
+       and the emitter that hands it the challenge as any verdict
+     - A reply past its limit is refused; a challenge is taken only with
+       every member present and a session token of 1 to 1024 characters
+       of ``[A-Za-z0-9_-]``; a result only as enrolled with its key and
+       node named and no reason, or as refused with one of the four
+       reasons; a node's name holds no control byte; a refusal leaves
+       nothing of the reply in the result
+   * - ``tree-service-replies``
+     - ``tree_assignment_parse()``
+     - Every length of answer and every outcome of ``json_parse()``, each
+       member any string that fits its room; ``bpm_package_name_ok()``
+       as any verdict
+     - An answer past its limit is refused; an assignment is taken only
+       as unassigned with no tree named, or as assigned with a tree ID
+       ``bpm_package_name_ok()`` takes, an endpoint of ``oci://`` and a
+       host, and a reference, both of bytes a URL holds as they are
+       without a query, a fragment or a ``..``, the reference without a
+       slash; a refusal, and an unassigned answer, leave nothing of the
+       answer in the result
    * - ``tpm-reader``
      - The TPM reader primitives of :src:`util/tpm_wire.c`: ``get8()``
        to ``get64()``, ``get2b()``, ``get2b_fixed()``, ``get_name()``
@@ -826,46 +975,88 @@ Attestation, event logs, and TPM
    * - ``tpm-signature``
      - ``tpm_ecdsa_signature_parse()``
      - Every input
-     - Accepts exactly ECDSA over SHA-256 with 32-byte r and s, in 72
+     - Accepts exactly ECDSA over SHA-384 with 48-byte r and s, in 104
        bytes, and returns those bytes
    * - ``tpm-attest``
      - ``tpm_attest_parse()``
-     - Every input; takes about 27 minutes
+     - Every input whose type is not a quote's; takes about 25 minutes
      - Starts with ``TPM_GENERATED``; names fit 34 bytes; extra data of
-       at most 64 bytes inside the input; a quote spans the input with a
-       24-bit PCR mask; an NV certification ends with its data, at most
-       2048 bytes; every field the bytes at its place: the type, the
-       signer's and the index's names, the clock, the counts, the
-       firmware, the PCRs a quote selects, the digest it signs and the
+       at most 64 bytes inside the input; what is accepted is an NV
+       certification that ends with its data, at most 2048 bytes; every
+       field the bytes at its place: the type, the signer's and the
+       index's names, the clock, the counts, the firmware and the
        offset certified
+   * - ``tpm-attest-quote``
+     - As ``tpm-attest``
+     - Every input whose type is a quote's; takes about 23 minutes
+     - As ``tpm-attest`` up to the firmware; what is accepted is a quote
+       that spans the input with a 24-bit PCR mask; the PCRs it selects
+       and the SHA-384 digest it signs are the bytes at their place
    * - ``tpm-signer``
      - ``tpm_attest_signer()``, ``tpm_attest_verify()``
      - Every signer of up to 34 bytes and key name; attestations of up
-       to 16 bytes and signatures of up to 72; SHA-256 recording its
-       input and ECDSA as any verdict
+       to 16 bytes and signatures of up to 104; SHA-256 and SHA-384
+       recording their input and ECDSA as any verdict
      - The signer is the key exactly when it is ``0x000b`` and the
        SHA-256 of the endorsement hierarchy's handle and the key's name;
-       a signature passes only on the digest of the whole attestation,
+       a signature passes only on the SHA-384 of the whole attestation,
        an unparseable one is ``-EBADMSG`` and checks nothing, a rejection
        ``-EKEYREJECTED``
    * - ``tpm-public``
      - ``tpm_public_parse()``, ``tpm_ecc_public_parse()``
      - Every input
-     - Accepts only the key shapes shirudo uses, P-256 or RSA-2048 with a
-       256-byte modulus, each spanning exactly the input
+     - Accepts only the three keys of evidence, each spanning exactly
+       the input: with a SHA-384 name only P-384 with AES-256-CFB and no
+       scheme, as an endorsement key is; with a SHA-256 name P-384 as an
+       ECDSA key over SHA-384 without a symmetric algorithm, as an
+       attestation key is, or RSA-2048 with a 256-byte modulus,
+       AES-128-CFB and no scheme
    * - ``tpm-digest``
      - The policy, name and cpHash digests of :src:`util/tpm_wire.c`,
-       the register's policy, ``tpm_writer_auth_hash()``
+       ``tpm_ek_name()``, the register's policy,
+       ``tpm_writer_auth_hash()``
      - Names of any length, every PCR mask, up to 24 PCR values, SHA-256
-       as any result
+       and SHA-384 as any result
      - Each reads only whole inputs and writes only its output; an object
-       name has a public area of 4 bytes or more; a writer's
-       authorization takes a nonce of 1 to 64 bytes
+       name has a public area of 4 bytes or more; an endorsement key's
+       name is 34 bytes of SHA-256 or 50 of SHA-384, as its public area
+       says; a writer's authorization takes a nonce of 1 to 64 bytes
    * - ``tpm-kdf``
      - ``tpm_kdfa()``, ``tpm_kdfe()``, ``tpm_credential_protect()``
-     - Labels up to 66 bytes, outputs up to 64, any context
-     - Reads and writes only what it is given; an oversized context or
-       party is refused
+     - Every hash and AES key size, labels up to 66 bytes, outputs up to
+       64, any context, SHA-256, SHA-384, HMAC and AES as any result
+     - Reads and writes only what it is given, a credential blob of the
+       size its hash makes; an oversized context or party, a hash other
+       than SHA-256 and SHA-384 and an AES key of other than 128 or 256
+       bits are refused
+   * - ``tpm-pcr-reply``
+     - ``pcr_reply_selection()`` of :src:`util/tpm.c`
+     - Every mask; every reply the tpm2-tss unmarshaler accepts, of up to
+       16 selections of up to 4 bytes and 8 digests
+     - Takes a reply exactly when it has at most one selection, the
+       SHA-256 PCRs that selection names lie in the mask and it carries a
+       32-byte digest for each, and returns those PCRs; a reply without a
+       SHA-256 selection returns none; any other reply is ``-EPROTO`` and
+       returns nothing
+   * - ``tpm-pcr-read``
+     - ``tpm_pcr_read_mask()`` of :src:`util/tpm.c`, with a model of
+       ``Esys_PCR_Read()``
+     - No PCR, one past PCR 23, PCR 0, PCR 23, PCRs 0 and 1, and PCRs 9
+       and 11; replies that select any PCRs of the request, of any count,
+       bank and digest sizes, as ``tpm-pcr-reply`` refuses the others
+     - Each command asks for one SHA-256 selection of 3 bytes, of at most
+       eight PCRs of the mask that no earlier reply returned; the read
+       ends; a bad mask sends no command; the result is 0, ``-EINVAL``,
+       ``-EIO``, ``-ENOENT`` or ``-EPROTO``; a read that succeeds holds in
+       each PCR of the mask the digest the TPM returned for it, at its
+       place in the selection the reply names, and leaves every other
+       entry alone
+   * - ``tpm-pcr-read-wide``
+     - As ``tpm-pcr-read``
+     - 9 PCRs, the fewest that take two commands, the 14 of ``attest``'s
+       default mask and all 24; replies that return every PCR asked for
+     - As ``tpm-pcr-read``, so that no command asks for more than the
+       eight PCRs a reply holds
    * - ``attest-fields``
      - ``record_word()``
      - Up to 16 characters
@@ -873,10 +1064,11 @@ Attestation, event logs, and TPM
    * - ``attest-replay-model``
      - ``on_record()``
      - Eventlogs of 1 to 3 records: an init of any reset count, the load
-       of a BPF upatch, the unload of a Java one, a tree operation or
-       another type, each with or without a record word, a digest, fields
-       that decode and a valid name; hex decoding and event digests as
-       stubs, the record types and their tags as copies
+       of a BPF upatch, the unload of a Java one, a tree operation, the
+       leave of a tree or another type, each with or without a record
+       word, a digest, fields that decode and a valid name or tree ID;
+       hex decoding and event digests as stubs, the record types and
+       their tags as copies
      - Refuses exactly where ``step`` of ``Shirudo.AttestReplay`` does and
        keeps the records of the last init, their digests, which are
        derived, ``inits_epoch`` and the last init's reset count and digest
@@ -889,16 +1081,18 @@ Attestation, event logs, and TPM
        were; a refusal marks nothing
    * - ``chain-events``
      - ``chain_upatch_tag()``, ``chain_upatch_event()``,
-       ``chain_key_event()``, ``chain_tree_event()``, ``chain_fold()``,
+       ``chain_key_event()``, ``chain_tree_event()``,
+       ``chain_tree_leave_event()``, ``chain_fold()``,
        ``chain_history_step()``, ``chain_init_event()`` of an empty set
-     - Names of 0 to 8 and 255 to 257 bytes; every payload, digest,
-       sequence number, register and history root
+     - Names and tree IDs of 0 to 8, 126 to 128 and 255 to 257 bytes;
+       every payload, digest, sequence number, register and history root
      - SHA-256 is given exactly the bytes of the Lean model
        ``Shirudo.Events``: the tag and its NUL, then the fixed fields, the
-       name cut at 256 bytes and the sequence number most significant byte
-       first; the event, or the next history root, is the digest, or zeros
-       with the error; a BPF or Java load or unload takes the model's tag,
-       and an event under ``shirudo-python-unload``, the longest tag, or
+       name cut at 256 bytes, the tree ID at 127 and the sequence number
+       most significant byte first; the event, or the next history root,
+       is the digest, or zeros with the error; a BPF or Java load or
+       unload takes the model's tag, and an event under
+       ``shirudo-python-unload``, the longest tag, or
        ``shirudo-php-unload`` hashes the same way
    * - ``measured-fold-model``
      - ``measured_event()``, ``measured_holds()``
@@ -1084,7 +1278,7 @@ Config activation and system inputs
 
 .. _cbmc-coverage-upatch:
 
-Upatch format, metadata, and writers
+upatch format, metadata, and writers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. rst-class:: section-link
@@ -1110,7 +1304,8 @@ Upatch format, metadata, and writers
        file and behind the header; a BPF payload has a loader of whole
        aligned instructions and a ``.rodata`` offset inside the data, a
        Java or runtime patch payload data and none of the loader's
-       fields
+       fields; ``-ENOEXEC`` refuses an unsigned BPF object and no other
+       header
    * - ``upatch-signed-sections``
      - ``parse_signed_sections()``
      - Data of 15, 16, 40 and 64 bytes
@@ -1195,6 +1390,15 @@ Upatch format, metadata, and writers
        absolute path of its stated length without a NUL, one offset for a
        single uprobe, a build ID of 1 to 64 bytes, offsets non-empty and
        strictly rising, everything freed
+   * - ``upatch-usdt-specs``
+     - ``parse_usdt_specs()``
+     - The 56 and 72 bytes of a usdt block after one usdt program whose
+       ``UPUT`` record held one offset: up to 4 specs of up to 2 args and
+       one site
+     - Reads only the block and changes only the usdt fields; a machine
+       it knows, at most 12 args per spec, each of a size of 1, 2, 4 or 8
+       bytes with registers of that machine, a scaled index on x86-64
+       alone, and a site whose spec is in the table; everything freed
    * - ``upatch-uprobe-files``
      - ``parse_uprobe_files()``
      - A block of 15 to 113 bytes behind two programs, one or both of
@@ -1276,7 +1480,7 @@ Upatch format, metadata, and writers
    * - ``upatch-writer-prog-specs``
      - ``build_prog_metadata()`` and the section parsers it calls, read
        back by ``prog_specs_parse()``; libbpf's object and the ELF
-       resolver modelled
+       resolver modelled, each binary read at the path its section names
      - 22 objects of 0 to 2 programs from a table: the sections attached
        by BTF target, cgroup and netfilter, a test run, serializers of
        one and two maps, one with any 3 bytes behind its map's first,
@@ -1320,10 +1524,25 @@ Upatch format, metadata, and writers
        ``/x``, alone, before and behind another program, with any build
        ID of 1, 2, 3, 20 or 64 bytes and any one offset, or two rising
        ones for a glob; sections the writer must refuse; a resolver that
-       fails
+       fails. Here and in the mixed kprobe case, CBMC tracks individual
+       bytes in the two ``PATH_MAX`` buffers of ``struct uprobe_read``
      - The reader takes the block and reads back each record's path,
        build ID and offsets for the program it names, a function's offset
        below 4 GiB; a refusal leaves nothing written and nothing allocated
+   * - ``upatch-writer-usdt``
+     - The usdt entries, their uprobe target records and the usdt spec
+       block of ``build_prog_metadata()``; the note reader modelled
+     - 15 objects from a table: ``usdt`` and ``usdt.s`` at the path
+       ``/x`` for a binary of each machine, two usdt programs, one behind
+       a uprobe, with two sites each at rising offsets, any semaphore and
+       any spec of up to two args the reader takes for the machine; the
+       sections the writer must refuse, a probe without a provider or a
+       name, a relative path, binaries of two machines, and a reader that
+       fails
+     - A table of the length the format gives, each distinct spec once;
+       the reader takes it and reads back the machine, each site's offset,
+       semaphore and spec; a refusal leaves nothing written and nothing
+       allocated
    * - ``serializer-chunk``
      - ``serial_chunk_validate()``
      - Every chunk
@@ -1364,13 +1583,13 @@ CLI, status, logging, and telemetry
    * - ``keepalive-snapshot``
      - ``keepalive_snapshot()``, ``tree_state_same()``
      - Every answer of the state's reads, of any fields with strings of
-       one byte, of pending.json's and of ``collect()``, over all
-       ``KEEPALIVE_SNAPSHOT_TRIES`` tries
+       one byte, of pending.json's, of the record of a leave's and of
+       ``collect()``, over all ``KEEPALIVE_SNAPSHOT_TRIES`` tries
      - Tries up to the first whose two reads agree, the state handed
        back the first read of the last try; ``PENDING`` exactly when
-       that try saw pending.json, ``UNSETTLED`` exactly when no try's
-       reads agreed; ``collect()``'s error returned at once with no flag
-       set
+       that try saw pending.json, ``LEAVING`` exactly when it saw the
+       record of a leave, ``UNSETTLED`` exactly when no try's reads
+       agreed; ``collect()``'s error returned at once with no flag set
    * - ``keepalive-quote``
      - ``keepalive_quote_format()``, ``base64_encode()`` a stub that may
        fail
@@ -1459,7 +1678,7 @@ CLI, status, logging, and telemetry
      - ``conditions()``, ``keyring_condition()``, ``conditions_print()``
      - Every input ``status`` can build: status codes of 0 or a negated
        errno, a replay result only with a register, pins counted or not
-       checked; room for 0 to 8 rows; ``vsnprintf()`` modelled to keep
+       checked; room for 0 to 10 rows; ``vsnprintf()`` modelled to keep
        its arguments
      - As many rows as there is room for, in the report's order; with
        room for all, each the first state of its row that applies, the
@@ -1475,13 +1694,15 @@ CLI, status, logging, and telemetry
    * - ``keepalive-pack``
      - ``keepalive_mask()``, ``keepalive_cond()``
      - Masks of 0 to 9, 512 and 513 codes, every code and buffer size;
-       0 to 7 conditions of every known type, one unknown, and every
-       status. OpenSSL's encoder is a stub that keeps its input
+       0 to 9 conditions of every known type, ``TreeApplied`` among
+       them, one unknown, and every status. OpenSSL's encoder is a stub
+       that keeps its input
      - A window past 512 or a code past two bits is ``-EINVAL``, a
        buffer too small ``-E2BIG``; else each code in its two bits, the
        first highest, the last byte padded with zeros. Each condition's
        pair at the place of its type name, from the first of that type,
        ``00`` for a missing one or an unknown status, none past seven
+       and none for ``TreeApplied``
 
 .. _lean-proof-coverage:
 
@@ -1665,7 +1886,10 @@ Package tree
        its operations, apply the operations of the tree taken as one
        publication, in its order, with the same ``pending.json``,
        register, tree eventlog and outcomes writes, and end at the same
-       cursor and projection root
+       cursor and projection root; ``history_reach``, ``history_inv``: a
+       node that left any number of trees is a node its syncs since the
+       last leave reach from before a first sync, so each of the above
+       holds between two leaves
      - A sync that walks is taken as one sync per segment, which it is
        but for the state each segment but the last writes at its end, a
        pending record an earlier segment passed, which stays to the next
@@ -1679,7 +1903,14 @@ Package tree
        succeeds; an extend and its eventlog record are one write. An
        outcome line holds whether the selector matched, not which of 1
        and 3, and no history root; the check that the record covers the
-       cursor is a theorem, not a branch of the model
+       cursor is a theorem, not a branch of the model. A leave drops the
+       five files at once and bounds this boot's ``tree_op`` records,
+       with no sync between its measurement and its rename; the refusals
+       of a publication of another tree than the subscription names and
+       of one from before a leave are left out, as they only refuse
+       more. A join through a snapshot is left out, with the syncs of a
+       node after one, whose outcomes record starts at the snapshot's
+       seq, and with the state a leave writes for such a join
      - CBMC, all run in CI: ``bpm-tree-follows`` for
        ``tree_publication_follows()``; ``bpm-tree-sync-model`` and its
        two-operation variants and ``bpm-tree-sync-walk`` check
@@ -1687,9 +1918,11 @@ Package tree
        sealed segment against the C restatement of ``run``, ``recover``
        and ``loop``, writes and refusals alike;
        ``bpm-tree-recovery-model`` for pending recovery,
-       ``bpm-tree-state-replay`` for ``tree_event_replay()``. The
-       restatement, ``tree_parse()`` and the walk as one sync per
-       segment by review
+       ``bpm-tree-state-replay`` for ``tree_event_replay()``,
+       ``bpm-tree-leave-model`` for the order of a leave's steps,
+       ``bpm-tree-leave-point`` for the cursor and root it leaves at. The
+       restatement, ``tree_parse()``, the walk as one sync per
+       segment and the leave as one step by review
    * - ``Shirudo.TreeOverlap``, :src:`util/bpm_tree_overlap.c` against
        ``tree_selector_matches()`` of :src:`util/bpm_tree_state.c`
      - ``disjoint_sound``: no node matches two selectors that
@@ -1770,8 +2003,10 @@ Attestation, event logs, and TPM
        digest and none to 32 zero bytes, for ``verify_sound`` only the
        64-byte strings of the folds; names ``upatch_name_valid()``
        accepts, and for a load or an unload ``attest predict`` expects
-       any name of 1 to 256 bytes; sequence numbers of a ``__s64``
-     - CBMC, ``chain-events``, names of up to 8 and of 255 to 257 bytes;
+       any name of 1 to 256 bytes; tree IDs of at most 127 bytes;
+       sequence numbers of a ``__s64``
+     - CBMC, ``chain-events``, names and tree IDs of up to 8, of 126 to
+       128 and of 255 to 257 bytes;
        the listing of a non-empty set and the NV extend by review
    * - ``Shirudo.Measured``, ``measured_event()`` of :src:`util/measured.c`
      - ``holds_iff``: ``measured_holds()`` finds a name and payload exactly
@@ -1785,7 +2020,8 @@ Attestation, event logs, and TPM
        ``upatches_line()`` of :src:`util/eventlog.c` on the records
        :src:`builtin-upatch.c`, :src:`builtin-init.c`,
        :src:`builtin-keys.c` and :src:`builtin-bpm.c` write
-     - ``read_upatch``, ``read_init``, ``read_key``, ``read_tree``: every
+     - ``read_upatch``, ``read_init``, ``read_key``, ``read_tree``,
+       ``read_leave``: every
        record the writers give reads back as exactly the events
        ``Shirudo.Measured`` folds, whatever its other fields hold;
        ``load_from_fields``, ``unload_from_fields``, ``init_from_type``:
@@ -1887,7 +2123,7 @@ Config activation and system inputs
 
 .. _lean-coverage-upatch:
 
-Upatch format, metadata, and writers
+upatch format, metadata, and writers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. rst-class:: section-link
@@ -1914,7 +2150,7 @@ Upatch format, metadata, and writers
        active, every command runs in a boot whose init record is on the
        log; ``init_restores_exactly``: an ``init`` whose every restore
        succeeds loads exactly the labeled archive files, of those the
-       boot's revocations left, whose last record is a load of that
+       boot left, whose last record is a load of that
        payload, and the new boot's records hold exactly those;
        ``log_sublist_register``, ``register_length``,
        ``register_eq_log_iff``, ``replay_differs``: this boot's upatch
@@ -1928,13 +2164,16 @@ Upatch format, metadata, and writers
        whole; a reboot clears pins and register and ``init`` runs as one
        step; no TPM Restart without a reboot, as hibernation is refused
        (A9 of :doc:`/security/threat-model`); root changes only unlabeled
-       archive files and brings files back. For
+       archive files and brings files back; an archive file a boot
+       removes without a record, for a revoked key before the restore or
+       for a uprobe target that is missing or another build during it,
+       goes in a step of its own, at any time. For
        ``replay_differs`` the idealized hash of ``register_injective``;
        for the undo pass, which reads the set only when this boot's
        records fold to the register's value, those records taken as the
        register's events. Left out: the boot in which enforcement never
        came up, where ``image_enter()`` admits commands without an init
-       record; the revocation purge ``init`` runs before the restore; a
+       record; a
        restore that fails, which is ``rebootFail``; key revocations and
        tree operations, which extend the same register
      - CBMC, ``measured-fold-model``, for ``measured_event()`` and
@@ -1966,10 +2205,13 @@ a proof covers.
        :src:`util/integrity.c`, :src:`util/runtime_agent.c`,
        :src:`util/runtime_tree.c`,
        :src:`util/kernel_prereq.c`, :src:`util/keyring.c`,
-       :src:`util/preflight.c`, :src:`util/seal.c`,
-       :src:`util/tamper.c`, :src:`util/upatch_maps.c`,
+       :src:`util/preflight.c`, :src:`util/runtime_entry.c`,
+       :src:`util/seal.c`,
+       :src:`util/tamper.c`, :src:`util/upatch_files.c`,
+       :src:`util/upatch_maps.c`,
        :src:`util/upatch_pins.c`, :src:`util/upatch_resolve.c`,
-       :src:`util/upatch_verify.c`, :src:`util/uprobe_target.c`
+       :src:`util/upatch_verify.c`, :src:`util/uprobe_target.c`,
+       :src:`tools/shirudo-build/uprobe-source.c`
      - Mostly calls into the kernel, which CBMC has no body for: files,
        extended attributes, mounts, the device mapper, keyrings,
        ``bpf()``, netlink, ``/proc`` and the process's own limits
@@ -1978,13 +2220,12 @@ a proof covers.
        which no harness defines ``CONFIG_STOCK_KERNEL`` for; files,
        ``bpf()`` probes, the BTF reader of libbpf and ``/sys``
    * - :src:`util/crypto_openssl.c`, :src:`util/curl.c`,
-       :src:`util/elf_target.c`, :src:`util/kernel_abi.c`,
+       :src:`util/elf_target.c`, :src:`util/http.c`,
+       :src:`util/kernel_abi.c`,
        :src:`util/nv_writer.c`, :src:`util/sign.c`,
-       :src:`util/tls_openssl.c`, :src:`util/tpm.c`,
-       :src:`util/upatch_decode.c`
+       :src:`util/tls_openssl.c`, :src:`util/upatch_decode.c`
      - Mostly calls into a library a harness would have to model whole:
-       OpenSSL, libcurl, libelf, the BTF reader of libbpf, tpm2-tss and
-       LuaJIT
+       OpenSSL, libcurl, libelf, the BTF reader of libbpf and LuaJIT
    * - :src:`util/format.c`, :src:`util/help.c`, :src:`util/report.c`,
        :src:`util/timefmt.c`, :src:`util/upatch_table.c`
      - Output for people: sizes, durations, help, the load report and
@@ -1993,11 +2234,18 @@ a proof covers.
        through the emitters the proofs cover
    * - :src:`util/loader.c`
      - Data only: the embedded BPF objects
+   * - :src:`util/tenant.c`
+     - Reads the tenant token from the signed config image, or from a
+       file only its owner can read, and checks it a character at a
+       time against the token68 alphabet; the ``tenant`` unit cases
+       run that check on each bound and each character class. No
+       harness is written for it yet
    * - :src:`tools/shirudo-build/jar.c`
      - The builder's check of a jar the operator hands it, which reads
        the zip directory and has zlib inflate the manifest. The ``jar``
        unit cases run it on every truncation and every byte flip of a
-       jar; no harness is written for it yet
+       jar, and the ``jar`` fuzz target covers it; no proof harness is
+       written for it yet
    * - :src:`util/runtime_tar.c`, :src:`tools/shirudo-build/runtime.c`
      - The canonical tar of a runtime patch, which the target reads only
        from a payload whose signature it verified, and the builder's
@@ -2008,6 +2256,24 @@ a proof covers.
        the builder; no harness is written for them yet. Both read a
        size field with ``bpm_tar_octal()``, which ``bpm-tar-octal``
        proves
+   * - :src:`util/upatch_usdt.c`
+     - The layout of libbpf's usdt spec map value and the target's
+       ``struct pt_regs`` offsets: data and copies that the kernel and
+       libbpf define, which a harness could only restate
+   * - :src:`util/usdt.c`
+     - The builder's reader of the USDT notes of a binary the operator
+       names, which libelf walks. The ``usdt`` unit cases run its
+       argument parser on each operand form of each architecture and
+       its note walk on a binary they write; no harness is written for
+       it yet
+   * - :src:`tools/shirudo-build/tree-snapshot.c`
+     - The publisher's choice of the operations a tree's snapshot
+       keeps, with the rule of ``tree_add_live()`` and
+       ``tree_add_withdrawn()`` that ``bpm-tree-overlap-live`` proves. The ``tree_snapshot`` unit cases
+       run it over full and partial deletes, segments out of order and
+       the limits on its operations and its document, and ``t7009``
+       recomputes each published snapshot; no
+       proof harness is written for it yet
    * - :src:`builtin-attest.c`, :src:`builtin-build.c`,
        :src:`builtin-config.c`, :src:`builtin-genkey.c`,
        :src:`builtin-image.c`, :src:`builtin-init.c`,
@@ -2048,7 +2314,11 @@ replay and the walk of a boot read it, has the ``eventlog`` fuzz target
 alone.
 The ``.upatch`` reader, the TPM structures and the package, index and
 tree readers are covered part by part, as the table shows; what joins
-those parts has no proof. So it is with the package state:
+those parts has no proof. Of a tree's snapshot, ``bpm-tree-reserve``
+covers the limit on its operations; what ``tree_snapshot_verify()``
+checks of them has the ``bpm_tree`` unit cases and the ``tree`` fuzz
+target. The join through a snapshot, ``tree_join()``, has no proof and
+no model; ``t7108`` tests it. So it is with the package state:
 ``bpm_state_parse()`` hands ``on_state_entry()`` to ``json_parse()``,
 and neither that nor reading back what ``bpm_state_emit()`` writes has a
 proof, as a string of any contents moves all that follows it in the
@@ -2058,9 +2328,9 @@ server's answer: ``bpm-oci-token`` takes every outcome of
 ``json_parse()`` its contract allows, as parsing 17 bytes of any value
 outgrew 6 GB, and the ``bpm_oci`` unit cases and the ``oci-http`` fuzz
 target read real answers. The zip directory walk of
-``jar_premain_class()`` in :src:`tools/shirudo-build/jar.c` has neither
-a fuzz target nor a proof; its unit cases cut and flip a jar byte by
-byte.
+``jar_premain_class()`` in :src:`tools/shirudo-build/jar.c` has the
+``jar`` fuzz target and no proof; its unit cases cut and flip a jar byte
+by byte.
 
 Of :src:`util/io.c` the proofs cover ``lines_len()``,
 ``read_text_line()`` and the append of a record. ``pread()`` never fails
@@ -2094,10 +2364,23 @@ other steps of ``verify_document()``, ``evidence_parse()`` to
 have none; the ``attest`` fuzz target runs them. Neither has
 ``quote_covers()``, with which the target checks its own quote,
 ``read_file_base64()`` and ``attest_challenge_read()``, which read the
-challenge on the target, or ``attest_challenge_make()`` and
+challenge's file on the target, or ``attest_challenge_make()`` and
 ``cert_describes()``, which read a target's evidence to make one.
 The config NvPCR certification check, ``verify_config_nvpcr()``, has no
 proof.
+
+Of :src:`util/enroll.c` the proofs cover ``enroll_instance_id()`` and the
+two parsers of a service's replies. ``enroll_request_emit()`` and
+``enroll_answer_emit()`` write through the emitter the ``json-`` proofs
+cover and have none, and neither have ``enroll_marker_emit()`` and
+``enroll_marker_parse()``, which write and read a file of the target's
+own sealed state; the ``enroll`` unit cases read what all four write.
+
+Of :src:`util/tree_service.c` the proof covers the parser of a service's
+answer. ``tree_service_url()`` formats a URL from an endpoint of the
+signed config and ``tree_query_emit()`` writes through the emitter the
+``json-`` proofs cover; the ``tree_service`` unit cases and the
+``tree-service`` fuzz target cover both.
 
 Of the other files the proofs read in part, these functions have no
 proof: ``dns_name_valid()`` of :src:`util/string.c` at its limits of a
@@ -2122,10 +2405,18 @@ config image's mapping, as CBMC 5.95 keeps the parameters of the
 of 8 GB on a whole table, and no fuzz target reaches it either; the
 refusal of
 ``measured_event()`` at the set's capacity of ``MEASURED_MAX``, 4096
-entries, whose proof runs past 40 minutes; and of :src:`util/xdp.c` the loop of
+entries, whose proof runs past 40 minutes, and ``measured_room()``,
+which reads that capacity and a unit case checks at it; and of
+:src:`util/xdp.c` the loop of
 ``nl_exchange()`` over a reply's messages, the requests ``attr_put()``
 builds and the device class and selection that ``xdp_device_class()``,
 ``veth_peer()`` and ``xdp_device_selected()`` decide.
+Of :src:`util/tpm.c` the proofs cover ``tpm_pcr_read_mask()`` and what
+it calls, against a model of ``Esys_PCR_Read()``, on the masks the table
+names rather than on every mask. The rest of the file
+calls into tpm2-tss, which a harness would have to model whole, and has
+no proof, ``rc_is()``, ``public_from_tss()`` and ``marshal_signature()``
+included, which sit between those calls and could be proven.
 Nor have the loaders of a trusted set in :src:`util/keys.c`,
 ``load_set()`` and ``load_set_at()`` with ``scan_trusted()``,
 ``scan_trusted_at()``, ``admit_vouched()``, ``select_der()``,
@@ -2141,9 +2432,8 @@ could be proven, as neither a proof nor a fuzz target reads it:
 and the guard link and program checks of :src:`util/image_guards.c`; the
 host match of
 ``tls_classical_host_allowed()`` in :src:`util/tls_openssl.c`;
-``pin_index()`` and the pin set of :src:`util/upatch_pins.c`;
-``rc_is()``, ``public_from_tss()`` and ``marshal_signature()`` of
-:src:`util/tpm.c`; the slot arithmetic of ``shirudo.page_slots()`` and
+``pin_index()`` and the pin set of :src:`util/upatch_pins.c`; the slot
+arithmetic of ``shirudo.page_slots()`` and
 ``shirudo.fixed_records()`` and the decoders' memory cap in
 :src:`util/upatch_decode.c`; and the label comparisons of
 :src:`util/seal.c`.
@@ -2160,9 +2450,10 @@ sequence numbers ``bpm tree append`` counts up have no proof. A value of any len
 document moves every byte behind it, and a tree operation takes 13 KiB
 in each of its copies: a proof over either runs for minutes. Of
 :src:`tools/shirudo-build/bpm-publish.c` the proofs read
-``push_index()`` and what it calls; ``cmd_bpm_tree_append()`` and the
-steps it runs, ``tree_append_parse()`` to ``tree_append_free()``, have
-none.
+``push_index()`` and what it calls; ``cmd_bpm_tree_append()`` and
+``cmd_bpm_tree_create()`` and the steps they run, ``tree_append_parse()``
+to ``tree_append_free()`` and ``tree_create_parse()`` to
+``tree_create_run()``, have none.
 
 Within the ``.upatch`` reader, the proofs cover its parts but not their
 composition: ``upatch_parse()`` and ``upatch_open_memory()`` join the

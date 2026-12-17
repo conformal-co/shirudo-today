@@ -55,6 +55,9 @@ int seal_open(const char *path, int flags, mode_t mode);
 /* mkdir -p, every directory created labelled as its parent is. */
 int seal_mkdir_p(const char *path, mode_t mode);
 
+/* Like seal_mkdir_p(), with the resolved directory left open. */
+int seal_mkdir_open(const char *path, mode_t mode);
+
 /*
  * Open an entry of sealed state for reading, as shirudo's own: not
  * through a symbolic link, and under a labelled directory only when it
@@ -137,11 +140,18 @@ struct seal_output {
 	int		fd;
 	int		dfd;
 	const char	*name;
+	char		staged[64];
 };
 
 int seal_output_create(struct seal_output *out, const char *path,
 		       mode_t mode);
 int seal_output_commit(struct seal_output *out, const void *buf, size_t len);
+
+/* Write a staging file and publish it at path without replacing a file. */
+int seal_output_stage(struct seal_output *out, const char *path, mode_t mode);
+/* Allow the /proc/self/fd fallback only when enforcement is absent. */
+int seal_output_publish(const struct seal_output *out, bool allow_proc);
+void seal_output_close(const struct seal_output *out);
 
 /* Give the inode behind fd the label of its directory, open as dfd. */
 int seal_inherit(int dfd, int fd);

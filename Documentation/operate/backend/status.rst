@@ -25,9 +25,12 @@ follows. The objects that do it are in :src:`tools/backend/sql/40-status.sql`, a
    * - ``shirudo.latest``
      - view
      - The newest record of every node, from ``keepalive_latest``, with the node's ``node_id`` and ``trust``.
+   * - ``shirudo.node_tenants``
+     - view
+     - Every node with its ``node_id``, its tenant and the ``config_root`` of its newest record. The tenant is the one its key enrolled into, or for a key that has not, the one its newest record was filed under.
    * - ``shirudo.node_label_items``
      - view
-     - Every label of every node, one row per set it comes from, see :doc:`labels-put`.
+     - Every label of every node, one row per set its tenant put, see :doc:`labels-put`.
    * - ``shirudo.node_labels``
      - view
      - The labels of every node: the union of its sets, the most specific name's value where they disagree.
@@ -35,7 +38,7 @@ follows. The objects that do it are in :src:`tools/backend/sql/40-status.sql`, a
      - view
      - Per node, each key its sets give different values, and those values.
    * - ``shirudo.node_ops``
-     - ReplacingMergeTree, ``ORDER BY (ak_name, tree_id, seq)``, no TTL
+     - ReplacingMergeTree, ``ORDER BY (tenant, ak_name, tree_id, seq)``, no TTL
      - The history of every node: what it did at each operation of its tree the backend has seen it reach, see `History`_.
    * - ``shirudo.node_ops_mv``
      - refreshable materialized view, every minute, appending
@@ -44,13 +47,13 @@ follows. The objects that do it are in :src:`tools/backend/sql/40-status.sql`, a
      - view
      - Per node whose newest record contradicts its stored history, whether at ``base_seq`` (``base``) or inside the window (``window``), and the first ``seq`` where it does, see `History`_.
    * - ``shirudo.history_contradictions``
-     - MergeTree, ``ORDER BY (ak_name, tree_id)``, no TTL
+     - MergeTree, ``ORDER BY (tenant, ak_name, tree_id)``, no TTL
      - The marks: one row per node and tree whose record once contradicted its history, with ``seq``, ``reason`` and ``marked_at``. Only an operator removes one.
    * - ``shirudo.history_contradictions_mv``
      - refreshable materialized view, every minute, appending
      - Marks every node in ``history_conflicts`` that has no mark for that tree yet.
    * - ``shirudo.node_sets``
-     - ReplacingMergeTree by ``last_seq``, ``ORDER BY (ak_name, tree_id, id)``, no TTL
+     - ReplacingMergeTree by ``last_seq``, ``ORDER BY (tenant, ak_name, tree_id, id)``, no TTL
      - Per node, the newest operation of every upatch it applied, from ``node_ops``.
    * - ``shirudo.node_sets_mv``
      - materialized view
@@ -163,12 +166,16 @@ passed. Checks 3 to 6 have a section each below.
      - ``FAIL drift``
    * - 7
      - ``7 peers:``
-     - The node's ``base_root`` and its mask up to ``last_seq`` are the most common pair among the nodes with the same ``tree_id``, ``base_seq``, ``last_seq``, ``config_root`` and ``kernel_release``, or one of several equally common ones. An enrolled node is compared with the enrolled nodes of that group only, an untrusted one with all of them. Alone in its group it has ``no peers``.
+     - The node's ``base_root`` and its mask up to ``last_seq`` are the most common pair among the nodes with the same ``tree_id``, ``base_seq``, ``last_seq``, ``config_root`` and ``kernel_release`` in its tenant, or one of several equally common ones. An enrolled node is compared with the enrolled nodes of that group only, an untrusted one with all of them. Alone in its group it has ``no peers``.
      - ``FAIL outlier``
 
 An outlier is a reason to attest a node, not an alarm by itself: a node
 whose labels changed partway through a tree differs from its peers for
-a good reason.
+a good reason. So does a node that joined its tree through a snapshot
+(:doc:`/reference/formats/upatch-tree`), once the snapshot leaves out
+an operation its peers applied: its root folds the snapshot's
+operations alone, and the backend, which does not read the ``join_seq``
+of a keepalive, holds it against every node of its group.
 
 Whoever can post to the collector can make keys, as many as it takes to
 be the most common pair of a group. Untrusted keys therefore have no
@@ -188,7 +195,7 @@ for them and their lines say why:
    * - ``no tree``
      - The record's ``tree_id`` is ``null``: the node follows no tree. Checks 1 to 3 still run.
    * - ``no mask``
-     - The node follows a tree but its record has no ``mask``: its record of outcomes is damaged. The node says so in ``flags`` bit 2, so check 3 fails.
+     - The node follows a tree but its record has no ``mask``. Either its record of outcomes is damaged, which the node says in ``flags`` bit 2, so check 3 fails. Or its join through a snapshot is not finished: the record then has a ``join_seq`` and a ``last_seq`` of 0, bit 2 is clear, and no check holds the node to the tree until the join is done.
    * - ``publication unknown``
      - The record names a generation newer than the newest in ``tree_pubs`` for its tree, or a tree with no publication there: the ingest job is behind, and ``tree_ops`` may end before the record does. A record naming an older generation that was never loaded is checked as usual, since operations never change and no check looks a generation up.
 
@@ -203,7 +210,7 @@ their tree carries, with :src:`tools/backend/test/status-fixtures.sql` showing t
    failed_check: 0
    log:          1 signed: pass, untrusted, 0 rejected in the last hour
                  2 fresh: pass, last record 21 s ago
-                 3 reported: pass, verdict ok, cond 0x1555, flags 0, tamper +0, build d6d918ad
+                 3 reported: pass, verdict ok, cond 0x5555, flags 0, tamper +0, build d6d918ad
                  4 chain: pass, root 15452248
                  5 head: pass, seq 3 of 3, generation 3
                  6 set: pass, 1 loaded
@@ -215,7 +222,7 @@ their tree carries, with :src:`tools/backend/test/status-fixtures.sql` showing t
    failed_check: 0
    log:          1 signed: pass, untrusted, 0 rejected in the last hour
                  2 fresh: pass, last record 21 s ago
-                 3 reported: pass, verdict ok, cond 0x1555, flags 0, tamper +0, build d6d918ad
+                 3 reported: pass, verdict ok, cond 0x5555, flags 0, tamper +0, build d6d918ad
                  4 chain: pass, root 00000000
                  5 head: pass, seq 3 of 3, generation 3
                  6 set: pass, 0 loaded
@@ -227,16 +234,17 @@ Check 3
 Check 3 passes when all of these hold:
 
 - ``verdict`` is ``ok``;
-- each of the seven condition pairs of ``cond`` is OK, ``0x1555``; pairs
-  above the seventh are not read;
+- each of the eight condition pairs of ``cond`` is OK, ``0x5555``; bits
+  above the eighth pair are not read;
 - bits 0 to 3 of ``flags`` are clear;
 - the total of ``tamper`` is what it was in the first record of this
   boot that could read the counters;
 - ``version_id`` is in ``shirudo.expected_builds``.
 
 It fails as ``FAIL``, with every item on the line; an unexpected build
-is marked ``(not expected)``. Bits 4 and 5 of ``flags`` say a node is
-busy, not broken, and do not fail it, see `Check 6`_.
+is marked ``(not expected)``. Bits 4 and 5 of ``flags`` do not fail it,
+see `Check 6`_, but a node that sets bit 4 sends the verdict
+``degraded``, which does.
 
 The baseline of check 3 is a boot's first readable total. A record
 whose ``tamper`` is ``null`` could not read the counters: it says so in
@@ -455,7 +463,8 @@ operations of its tree only (U20 of :doc:`/security/threat-model`). A node first
 heard from after its tree has grown past that window never tells the
 backend which earlier operations it applied. Check 4 anchors its
 history at that first record's ``base_root`` and verifies the records
-after it; comparing it with its peers (check 7) works from the start;
+after it; comparing it with its peers (check 7) works from the start,
+with what `Checks`_ says of a node that joined through a snapshot;
 but check 6 stays ``set unverified (gap)`` for as long as the node
 follows that tree, and ``node_vulns`` is ``unknown`` for shields added
 before the window. Every node that joins a tree of more than 512
@@ -493,9 +502,12 @@ decide when it fails:
    and ``node_ops_mv`` adds nothing to its history, gap rows included.
 
 The mark is stricter than the record that set it in three ways: it
-holds for the node whatever tree its newest record follows and whatever
-boot it comes from, and it fails check 4 even for a node whose record
-check 4 otherwise skips (``no tree``, ``no mask``, ``publication unknown``).
+holds for the node whatever tree of its tenant its newest record follows
+and whatever boot it comes from, and it fails check 4 even for a node
+whose record check 4 otherwise skips (``no tree``, ``no mask``,
+``publication unknown``). It holds only under the tenant it was set
+under: the node's records under another tenant are held against that
+tenant's history, whose trees are trees of their own.
 A new boot does not clear it, since a node that lies once can reboot,
 and nor does a gap.
 

@@ -61,8 +61,9 @@ it after the release:
 .. code-block:: console
 
    target# shirudo version
-   shirudo (58d3fa7-dirty-rc0, "Social BPF Coding")
-   version-id: 58b05ab35a2bcefaa649faf15f8c6be0211e24cea710450c1a29298c3b5c7de0
+   Version:               58d3fa7-dirty-rc0
+   Release name:          Social BPF Coding
+   Version ID:            58b05ab35a2bcefaa649faf15f8c6be0211e24cea710450c1a29298c3b5c7de0
 
 The build computes the ID as a SHA-256 over the source revision, a
 ``-dirty`` mark when the tree has uncommitted changes, and a digest of
@@ -80,7 +81,7 @@ differs. In this example the path of the artifact is shortened:
 .. code-block:: console
 
    target# shirudo upatch load --expect-version-id=0000000000000000000000000000000000000000000000000000000000000000 --report=- shirudo-test-lifecycle.upatch
-   upatch load: version mismatch, the operator expects 0000000000000000000000000000000000000000000000000000000000000000 and the target is 58b05ab35a2bcefaa649faf15f8c6be0211e24cea710450c1a29298c3b5c7de0; deploy a matching shirudo or pass --no-version-check
+   upatch load: version mismatch, the operator expects 0000000000000000000000000000000000000000000000000000000000000000 and the target is 58b05ab35a2bcefaa649faf15f8c6be0211e24cea710450c1a29298c3b5c7de0; deploy a matching shirudo
    {"schema":1,"result":"failed","op":"upatch_load","phase":"pre_flight","errno":1,"errno_name":"EPERM","category":"version_mismatch","message":"SHIRUDO_VERSION_ID mismatch (operator vs target)",...}
 
 Take the expected ID from the binary in the runtime image, never from the
@@ -109,7 +110,8 @@ Build on the operator host
 
    .. code-block:: console
 
-      operator$ shirudo-gen-runtime --binary ./shirudo-target \
+      operator$ shirudo-gen-runtime --binary ./shirudo-runtime \
+          --bootstrap-binary ./shirudo-target \
           --bootstrap-conf runtime.conf --cert <bpf-cert> \
           --config-cert <config-keys-dir>/cert.der --output runtime-2 \
           --keys-dir <config-keys-dir> --unit-output runtime-service-2.conf
@@ -152,10 +154,9 @@ it.
    ``/usr/bin/shirudo``, which must be the same build as the binary in
    ``runtime-2``.
 
-3. For a dynamically linked binary, install ``runtime-service-2.conf`` as
-   ``/etc/systemd/system/shirudo.service.d/runtime.conf`` and update the
-   other drop-ins from :ref:`unit-drop-ins` to its invocation. For the
-   static binary the drop-ins stay as they are.
+3. Leave the units and the ``shirudo.service`` drop-in as they are: they
+   start ``/run/shirudo/runtime/usr/bin/shirudo``, which ``runtime-2``
+   provides at the same path.
 
 4. Generate the initrd with the new bootstrap file:
 
@@ -191,7 +192,7 @@ Verify the upgrade
 2. Check init as described in :doc:`/operate/deploy/initialize`:
    ``shirudo status`` reports ``ok``, ``shirudo status --show-full``
    shows ``Bound in: initrd``, and ``shirudo image status`` reports
-   ``Pending: no`` and ``Consistent: yes``.
+   ``Activation pending: no`` and ``Consistent: yes``.
 
 3. Update your verifiers. The new initrd and UKI change the PCR values
    that init records when it binds the register, which a verifier pins

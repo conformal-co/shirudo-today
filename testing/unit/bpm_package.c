@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "cert_test.h"
+
 #include <shirudo/misc.h>
 #include <shirudo/string.h>
 
@@ -232,6 +234,67 @@ static void tree_manifest_is_the_publisher_form(void)
 	EXPECT_EQ(len, 0);
 }
 
+#define SNAPSHOT_MANIFEST \
+	"{\"schemaVersion\":2," \
+	"\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"," \
+	"\"artifactType\":\"application/vnd.shirudo.upatch.tree.snapshot.v1\"," \
+	"\"config\":{\"mediaType\":\"application/vnd.oci.empty.v1+json\"," \
+	"\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\"," \
+	"\"size\":2}," \
+	"\"layers\":[{\"mediaType\":\"application/vnd.shirudo.upatch.tree.snapshot.v1+json\"," \
+	"\"digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\"," \
+	"\"size\":123}]}"
+
+static void snapshot_manifest_is_the_publisher_form(void)
+{
+	struct bpm_descriptor document = {
+		.media = BPM_TREE_SNAPSHOT_MEDIA,
+		.digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+		.size = 123,
+	};
+	char out[BPM_TREE_MANIFEST_CAP], small[64];
+	size_t len;
+
+	ASSERT_EQ(bpm_tree_snapshot_manifest(&document, out, sizeof(out), &len),
+		  0);
+	EXPECT_EQ(len, strlen(out));
+	EXPECT_STREQ(out, SNAPSHOT_MANIFEST);
+	EXPECT_LT(bpm_tree_snapshot_manifest(&document, small, sizeof(small),
+					     &len), 0);
+	EXPECT_EQ(len, 0);
+}
+
+/* What an index is taken for under a repository certificate of algorithm. */
+static int index_verified_under(const char *algorithm)
+{
+	static const char index[] = "{\"packages\":[]}";
+	struct test_signer s;
+	size_t sig_len;
+	int fd, ret;
+	__u8 *sig;
+
+	ASSERT_TRUE(test_signer_new(&s, algorithm));
+	ASSERT_TRUE(test_sign(&s, index, strlen(index), &sig, &sig_len));
+	fd = memfd_create("certificate", MFD_CLOEXEC);
+	ASSERT_TRUE(fd >= 0);
+	ASSERT_EQ(write(fd, s.der, s.der_len), (ssize_t)s.der_len);
+	ASSERT_EQ(lseek(fd, 0, SEEK_SET), 0);
+	ret = bpm_verify_cms_fd((const __u8 *)index, strlen(index), sig,
+				sig_len, fd);
+	close(fd);
+	OPENSSL_free(sig);
+	test_signer_free(&s);
+	return ret;
+}
+
+static void index_verifies_under_mldsa87_alone(void)
+{
+	EXPECT_EQ(index_verified_under("ML-DSA-87"), 0);
+	EXPECT_EQ(index_verified_under("ML-DSA-65"), -EKEYREJECTED);
+	EXPECT_EQ(index_verified_under("RSA"), -EKEYREJECTED);
+	EXPECT_EQ(index_verified_under("EC"), -EKEYREJECTED);
+}
+
 /* An archive in memory and an empty directory to extract it into. */
 static char dest_dir[PATH_MAX];
 static int archive = -1, dest = -1;
@@ -354,6 +417,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(extract_takes_files_and_directories_of_one_tree_alone),
 	UNIT_CASE(extract_reaches_nothing_through_a_symbolic_link),
 	UNIT_CASE(tree_manifest_is_the_publisher_form),
+	UNIT_CASE(snapshot_manifest_is_the_publisher_form),
 	UNIT_CASE(index_entry_needs_its_package_size),
 	UNIT_CASE(semver_valid_is_semver_alone),
 	UNIT_CASE(semver_follows_its_precedence),
@@ -361,6 +425,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(tar_octal_takes_digits_between_blanks),
 	UNIT_CASE(archive_path_has_no_dot_component),
 	UNIT_CASE(upatch_member_goes_by_suffix),
+	UNIT_CASE(index_verifies_under_mldsa87_alone),
 	{}
 };
 

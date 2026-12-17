@@ -54,7 +54,7 @@ Kernel baseline
      - 7.4 cycle
 
 bpf-next contains the signed-loader ABI at merge ``0867b7bfa9de``.
-The test suite uses the pinned artifact built from :src:`testing/kernel/`.
+The test suite uses the pinned artifact built from :src:`kernel/`.
 shirudo defines ``KEY_SPEC_DM_VERITY_KEYRING`` (-10) itself when
 the UAPI headers lack it. The ``tpm_command`` LSM hook, the label reads
 without the calling task's permission, the sleepable form of six inode
@@ -109,8 +109,8 @@ BTF and requires:
      - ``u8``
 
 The pre-flight runs it as ``signed_loader_kernel_abi``, and every
-``upatch load`` and ``upatch unload`` without ``--no-precheck`` runs it
-before ``BPF_PROG_LOAD``. A failure is ``kernel_abi_unsupported``.
+``upatch load`` and ``upatch unload`` runs it before ``BPF_PROG_LOAD``;
+the loads and unloads of ``bpm`` skip the pre-flight. A failure is ``kernel_abi_unsupported``.
 Beside it the pre-flight runs ``kernel_lsm_hooks``: it reads the hooks
 of every ``lsm`` and ``lsm.s`` program from the embedded ``bpf2`` and
 ``seal`` objects and refuses a kernel whose BTF has no
@@ -194,6 +194,11 @@ where the caller is the loader.
    * - loader: ``BPF_MAP_CREATE``, ``BPF_MAP_UPDATE_ELEM``,
        ``BPF_MAP_FREEZE``, ``BPF_PROG_LOAD`` through ``bpf_sys_bpf()``
      - As gen_loader recorded them.
+   * - ``BPF_MAP_UPDATE_ELEM``, ``BPF_MAP_FREEZE``
+     - A upatch with usdt programs only: one update of libbpf's
+       ``__bpf_usdt_specs`` map per signed spec, the key its index and
+       the value ``struct __bpf_usdt_spec`` with this host's
+       ``struct pt_regs`` offsets, then the freeze of that map.
    * - ``BPF_RAW_TRACEPOINT_OPEN``, ``BPF_LINK_CREATE``
      - One per program, with the attributes of its attach kind in the
        table below.
@@ -273,6 +278,12 @@ numbered as in the signed attach metadata. Every call is
      - ``target_fd`` a perf event of the uprobe PMU, below.
      - Perf event type, the file offset as signed and
        ``ref_ctr_offset`` 0.
+   * - 14: ``usdt`` and ``usdt.s``
+     - ``BPF_TRACE_UPROBE_MULTI``
+     - As for kind 7, with ``cookies`` each site's spec id and
+       ``ref_ctr_offsets`` each site's semaphore offset, or 0.
+     - Offset count, no return flag, and each site's offset, semaphore
+       offset and cookie as signed.
 
 A kprobe link's perf event comes from ``perf_event_open(2)`` with
 ``type`` read from ``/sys/bus/event_source/devices/kprobe/type``,
@@ -307,12 +318,22 @@ Extended attributes
    * - ``security.bpf.shirudo.payload``
      - The 32-byte payload digest on each upatch's pin directory in the
        private bpffs.
+   * - ``security.bpf.shirudo.probed``
+     - Beside it, the device and inode of the file each uprobe program
+       of the upatch probes.
+   * - ``security.bpf.shirudo.uprobe``
+     - Beside them, the signed path of the first ``uprobe`` or
+       ``uretprobe`` program, which the location of the upatch names.
    * - ``security.bpf.shirudo.policy``
      - The 8-byte policy bitset of an executable, which the seal adds to
        the task's bits at exec.
    * - ``security.bpf.shirudo.ancestor``
      - The mark on each directory between the state root and the root
        of its file system, which the seal guards against a rename.
+   * - ``security.bpf.shirudo.target``, ``security.bpf.shirudo.why``
+     - On the directory boot restore leaves in the private bpffs for a
+       upatch it left out: the path of the uprobe target and what it
+       found there.
 
 LSM hooks
 ---------

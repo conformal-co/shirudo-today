@@ -92,6 +92,11 @@ The tree has no mocking library. These are its ways:
   `drop_fixtures()` in `testing/unit/sysinfo.c`). An anonymous file is
   a `memfd_create()`. `testing/unit/archive_test.h` writes a `.bee`
   archive into a descriptor with `archive_write()`.
+- Certificates and signatures. `testing/unit/cert_test.h` makes a key
+  of the algorithm a case names with its self-signed certificate,
+  `test_signer_new()`, a certificate under an issuer and with a digest
+  the case names, `test_signer_issue()`, and a detached CMS signature
+  under a key, `test_sign()`.
 - A path the code opens itself. Prefer a function that takes the path
   or a directory descriptor and test that. Where the code opens a fixed
   path, or a failure must happen that the kernel does not give on
@@ -133,7 +138,12 @@ through `helper/tpmsim-cmd`. The `functional-tests` skill covers those.
   leaks.
 - MemorySanitizer needs instrumented libraries
   (`.github/scripts/msan-deps.sh`) and leaves out `upatch_decode`,
-  whose values come from LuaJIT's assembly interpreter.
+  whose values come from LuaJIT's assembly interpreter. It sees what
+  libc writes only through the functions it intercepts. `scandirat()`
+  is not one, so `testing/unit/unit.c` wraps it under
+  `SANITIZE=memory`; a report on memory that libc allocated and the
+  code under test reads means another such function, to wrap there the
+  same way.
 - ThreadSanitizer (`SANITIZE=thread CC=clang`) runs on main only.
 - The build does not track flags: objects of another `CC` or
   `SANITIZE` stay behind. Run a sanitizer build in a `git worktree`

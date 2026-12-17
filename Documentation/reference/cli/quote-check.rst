@@ -86,12 +86,13 @@ the reason.
        their sizes and ``body_sha256`` is 64 hex digits.
      - ``malformed``
    * - 2
-     - ``ak`` parses as an ECC key on NIST P-256 with the ECDSA scheme
-       and SHA-256.
+     - ``ak`` parses as an ECC key on NIST P-384 with the ECDSA scheme
+       and SHA-384.
      - ``malformed``
    * - 3
      - ``attest`` parses as a quote (``TPM_ST_ATTEST_QUOTE``) with one
-       SHA-256 selection in which no PCR is set.
+       SHA-256 selection in which no PCR is set and a PCR digest of 48
+       bytes, which the TPM computes with the hash of the key.
      - ``malformed``
    * - 4
      - The signer in ``attest`` is the qualified name of ``ak`` under the
@@ -99,10 +100,10 @@ the reason.
        ``TPM_RH_ENDORSEMENT`` and the name of ``ak``.
      - ``bad_signature``
    * - 5
-     - ``sig`` parses as an ECDSA signature with SHA-256.
+     - ``sig`` parses as an ECDSA signature with SHA-384.
      - ``malformed``
    * - 6
-     - The signature verifies over the SHA-256 of the ``attest`` bytes
+     - The signature verifies over the SHA-384 of the ``attest`` bytes
        with the key in ``ak``. A key that is no point of the curve
        verifies nothing.
      - ``bad_signature``
@@ -126,11 +127,11 @@ Compared with attest verify
 ``shirudo attest verify`` and this program check a signature and its
 signer with the same two functions of :src:`util/tpm_wire.c`,
 ``tpm_attest_verify()`` and ``tpm_attest_signer()``: the ECDSA signature
-over the SHA-256 of the ``attest`` bytes, where a key that is no point
+over the SHA-384 of the ``attest`` bytes, where a key that is no point
 of the curve verifies nothing, and the signer as the key's qualified
 name under the endorsement hierarchy, compared in constant time. Both
 parse the key with the same ``TPMT_PUBLIC`` parser, which refuses a
-curve other than NIST P-256 and an ECDSA hash other than SHA-256. What
+curve other than NIST P-384 and an ECDSA hash other than SHA-384. What
 each asks of the key and how it reports differ:
 
 .. list-table::
@@ -157,7 +158,7 @@ each asks of the key and how it reports differ:
 
 The attribute check would prove little here. The ``ak`` field travels
 with the row from the node, so its attributes are what the node
-declares, and a software P-256 key can carry the same bits (U1 of
+declares, and a software P-384 key can carry the same bits (U1 of
 :doc:`/security/threat-model`). That a key is a TPM's comes only from
 credential activation, :doc:`attest-challenge` and ``shirudo attest
 --challenge``, or from the records of the builder that created it, and
@@ -209,7 +210,7 @@ A row that fails:
      - Meaning
    * - ``malformed``
      - The row, a field or a structure does not parse, the key is not a
-       P-256 ECDSA key, or the quote is not a quote of no PCR. A line
+       P-384 ECDSA key, or the quote is not a quote of no PCR. A line
        longer than the longest row and a line that holds a NUL are
        ``malformed`` too.
    * - ``bad_signature``

@@ -32,7 +32,7 @@ void upatch_pins_note(struct upatch_pins *pins, const char *entry);
 bool upatch_pins_loaded(const struct upatch_pins *pins);
 
 /*
- * Whether the pins are the links of an upatch of nr_attach programs that
+ * Whether the pins are the links of a upatch of nr_attach programs that
  * each have one link: not XDP, and not a uprobe bound to a file's
  * content, whose links come and go with devices and files.
  */
@@ -50,6 +50,13 @@ int upatch_pins_read(const char *name, struct upatch_pins *out);
  * without a pin directory, -errno when the directory cannot be read.
  */
 int upatch_loaded_pins(const char *name);
+
+/*
+ * 1 when the upatch has its pin directory, loaded or part way there, 0
+ * when it has none, otherwise -errno: a pin directory that cannot be
+ * looked at may hold a link, so it is never taken for none.
+ */
+int upatch_pinned(const char *name);
 
 /*
  * Calls cb for each link_<n> pin, in directory order, and stops at the
@@ -104,15 +111,20 @@ int upatch_each_uprobe_file(const char *name,
 int upatch_pin_payload(const char *name, __u8 out[UPATCH_PAYLOAD_HASH_LEN]);
 
 #ifdef CONFIG_STOCK_KERNEL
-/*
- * Record and forget the payload hash of name where a stock kernel's
- * bpffs, which takes no xattr, cannot hold it: 0, -EINVAL for a name
- * upatch_name_valid() refuses, or -errno.
- */
-int upatch_pin_payload_set(const char *name,
-			   const __u8 payload[UPATCH_PAYLOAD_HASH_LEN]);
-int upatch_pin_payload_clear(const char *name);
+/* Stock kernels keep the pin directory's records under PIN_STATE_DIR. */
+int upatch_pin_record_set(const char *name, const char *attr, const void *value, size_t len);
+int upatch_pin_record_read(const char *name, const char *attr, void *out, size_t cap,
+			   size_t *len);
+int upatch_pin_records_clear(const char *name);
 #endif
+
+/*
+ * The path a load recorded for the first uprobe or uretprobe program of
+ * name, a string in out: 0, -ENAMETOOLONG, -ENODATA when the upatch has
+ * none, -EINVAL for a NUL in it, -ERANGE when it does not fit in cap, or
+ * the -errno of the read.
+ */
+int upatch_pin_uprobe_path(const char *name, char *out, size_t cap);
 
 /*
  * Calls cb with the name of each upatch that has a pin directory and stops

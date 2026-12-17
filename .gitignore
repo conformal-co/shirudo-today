@@ -47,6 +47,7 @@
 /systemd/shirudo-xdp-reconcile.service
 /systemd/shirudo-bpm-repo-update.service
 /systemd/shirudo-bpm-tree-sync.service
+/systemd/shirudo-enroll.service
 
 # Vendored bpf-next build state (do not commit)
 
@@ -61,8 +62,11 @@
 /testing/end2end/policy-exec
 !/testing/helper/*.c
 !/testing/helper/*.h
+!/testing/helper/enroll-mock.py
 !/testing/helper/otel-mock.py
 !/testing/helper/otel-s3-mock.py
+!/testing/helper/tree-mock.py
+!/testing/helper/tree_snapshot_rule.py
 !/testing/helper/test-bpm-key.py
 !/testing/helper/test-bpm-info.py
 !/testing/helper/test-seal-seccomp.py
@@ -108,3 +112,5 @@ __pycache__/
 
 # Lean 4 build output
 /testing/proofs/lean4/.lake/
+# Final runtime is linked separately from the bootstrap target.
+/shirudo-runtime

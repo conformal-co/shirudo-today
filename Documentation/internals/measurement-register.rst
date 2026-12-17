@@ -122,12 +122,14 @@ Authenticated TPM sessions
 --------------------------
 
 ``init`` in the initrd trusts the TPM it finds there, trust on first use,
-and freezes the name of its endorsement key in the identity map.
+and freezes the name of its session key in the identity map.
 
-Every TPM connection creates the standard ECC P-256 endorsement key
-(EK) to transport a secret salt via ECDH to calculate an HMAC session key.
-This salted HMAC session binds communication to the enrolled TPM.
-Successful responses contain HMACs that shirudo verifies.
+Every TPM connection creates the session key, a primary in the
+endorsement hierarchy from the ECC endorsement key template on P-384,
+and transports a secret salt to it with ECDH to
+calculate an HMAC session key. This salted HMAC session binds
+communication to the enrolled TPM. Successful responses contain HMACs
+that shirudo verifies.
 
 The session's audit flag allows shirudo to authenticate responses even from
 commands that require no authorization, such as PCR and clock reads.
@@ -135,7 +137,7 @@ NV extensions use separately salted policy sessions with the existing
 command-bound writer authorization. An intermediary that suppresses an
 extension cannot invent or replay a successful response.
 
-A TPM whose endorsement key has another name, or an identity map
+A TPM whose session key has another name, or an identity map
 without a frozen name, fails the connection, ``tpm: not the TPM init
 bound``, and the command fails with ``tpm_error``. ``init`` compares
 nothing while enforcement is not yet active, since that is when it
@@ -253,18 +255,24 @@ the formulas, ``\0`` is the NUL that ends the tag.
      - ``upatch load``, ``bpm`` installs
    * - ``upatch_unload``
      - ``SHA256("shirudo-unload\0" || payload_sha256 || name)``
-     - ``upatch unload``, ``bpm`` removals, revocation purges
+     - ``upatch unload``, ``bpm`` removals, revocation purges, the
+       leave of a upatch tree
    * - ``java_load``
      - ``SHA256("shirudo-java\0" || payload_sha256 || name)``
      - ``upatch load`` and ``bpm`` installs of a Java upatch
    * - ``java_unload``
      - ``SHA256("shirudo-java-unload\0" || payload_sha256 || name)``
-     - ``upatch unload``, ``bpm`` removals and revocation purges of a
-       Java upatch
+     - ``upatch unload``, ``bpm`` removals, revocation purges and the
+       leave of a upatch tree, of a Java upatch
    * - ``tree_op``
      - ``SHA256("shirudo-tree\0" || seq || operation_digest)``, ``seq``
        as eight big-endian bytes
      - ``bpm tree sync``
+   * - ``tree_leave``
+     - ``SHA256("shirudo-tree-leave\0" || last_seq || projection_root ||
+       tree_id)``, ``last_seq`` as eight big-endian bytes
+     - ``bpm tree sync``, when the node leaves its upatch tree for
+       another one
    * - ``key_revoke``
      - ``SHA256("shirudo-key-revoke\0" || cert_sha256)``
      - live config activation that revokes an enrolled key
@@ -284,11 +292,21 @@ own event. A live revocation extends ``key_revoke`` after it unlinks the
 key and before it purges what the key signed; each loaded upatch it
 purges follows as an ``upatch_unload`` with the reason ``key_revoke``.
 Revocations a config carries at boot are not individual events; the
-``init`` event's trust set reflects them.
+``init`` event's trust set reflects them. A upatch boot restore leaves
+out, because its uprobe target is missing or another build, is no event
+either: the ``init`` event's set is without it.
+
+A node that leaves its upatch tree for another one unloads what the
+tree loaded, each unload an ``upatch_unload`` or a ``java_unload`` with
+the reason ``tree_leave``, and then extends ``tree_leave`` with the
+cursor and the projection root it left the tree at. The ``tree_op``
+events after it are the new tree's, numbered from its first operation,
+and the next boot's ``init`` event carries the new tree's root.
 
 Lean 4 proves that these encodings tell every two events apart, a Java
 event from a BPF one included, for upatch names of every length ``upatch_name_valid()`` takes, load and
-unload names of 1 to 256 bytes as ``attest predict`` takes them, and
+unload names of 1 to 256 bytes as ``attest predict`` takes them, tree
+IDs of up to 127 bytes and
 every sequence number, and that the ``init`` listing spells one set of
 distinct names whatever order ``qsort()`` leaves. With the register's
 fold, equal registers then come from the same events in the same order
@@ -414,7 +432,8 @@ holds two links, every name the records hold runs with that payload,
 this boot's upatch records are the register's upatch events in order
 but for appends that failed after their extension, and an ``init`` whose
 every restore succeeds restores exactly the archives, of those its
-config's revocations left, whose last record is their load. The model
+config's revocations and its restore left, whose last record is their
+load. The model
 takes the lock to exclude and ``init`` to run as one step, which the
 gate that refuses every command until ``init`` completes justifies. It
 leaves out the boot in which enforcement never came up, where the gate
@@ -444,23 +463,29 @@ activation that enrollment adds.
    uses to reach the target.
 
 The attestation key is a primary under the endorsement hierarchy with a
-fixed template: ECC NIST P-256, ECDSA with SHA-256, ``restricted`` and
+fixed template: ECC NIST P-384, ECDSA with SHA-384, ``restricted`` and
 ``sign``, no authorization value and no policy. A primary with a fixed
 template is derived from the endorsement seed, so the same TPM always
 yields the same key and the same name. ``restricted`` means the key signs
 only structures the TPM itself produced.
 
+The TPM hashes what the key signs with the hash of its scheme, and the
+PCR values a quote selects as well. A quote therefore carries the
+SHA-384 of those values, 48 bytes, although the values come from the
+SHA-256 bank, and a signature is 104 bytes. ``attest verify`` refuses a
+quote with a PCR digest of another size.
+
 The evidence document carries:
 
 - a TPM quote of the selected SHA-256 PCRs, by default 0 to 7, 9 and
   11 to 15, plus the config PCR when selected;
-- two certifications of the patch register, one before the PCR quote
+- two certifications of the measurement register, one before the PCR quote
   and one after it. In config NvPCR mode, the TPM certifies that index
   on both sides of the same quote as well;
 - the attestation key's public area and name, and the endorsement key's
   public area and name;
 - this boot's eventlog records;
-- the endorsement certificate from NV ``0x01C0000A`` (ECC) or
+- the endorsement certificate from NV ``0x01C00016`` (P-384) or
   ``0x01C00002`` (RSA) when the TPM holds one;
 - the credential the TPM recovered, when the request carried a
   challenge;
@@ -471,7 +496,7 @@ The evidence document carries:
 The evidence binds the readings in this order. The opening certifications
 carry the verifier's nonce. The quote carries the SHA-256 digest of two
 32-byte values concatenated in order. The first is the SHA-256 digest
-of the patch register's opening signature. The second is the digest of
+of the measurement register's opening signature. The second is the digest of
 the config NvPCR's opening signature, or 32 zero bytes when absent.
 Each closing certification carries the SHA-256 digest of the quote
 signature. All signature digests cover the binary TPMT_SIGNATURE.
@@ -486,15 +511,17 @@ Credential activation
 
 A signature by a key name proves nothing until the name is tied to a
 TPM. ``shirudo attest challenge`` on the operator takes the endorsement
-key from an evidence document, checks that it is the TCG default template
-under the endorsement policy and, when vouched for by ``--ek-ca``,
-``--ek-name`` or explicitly by ``--trust-presented-ek``, computes in
-software what ``TPM2_MakeCredential`` computes: a random 32-byte
-credential protected for the endorsement key and bound to the
+key from an evidence document, checks that it is the TCG template of
+its type under the endorsement policy and, when vouched for by
+``--ek-ca``, ``--ek-name`` or explicitly by ``--trust-presented-ek``,
+computes in software what ``TPM2_MakeCredential`` computes: a random
+32-byte credential protected for the endorsement key and bound to the
 attestation key's name. ``shirudo attest --challenge`` on the target has
-the TPM run ``TPM2_ActivateCredential`` under a ``PolicySecret`` session
-on the endorsement hierarchy; the TPM releases the credential only when
-the attestation key it loaded has the name the challenge was made for.
+the TPM run ``TPM2_ActivateCredential`` with the P-384 endorsement key's
+empty authorization, or under a ``PolicySecret`` session on the
+endorsement hierarchy for an RSA one; the TPM releases the credential
+only when the attestation key it loaded has the name the challenge was
+made for.
 ``shirudo attest verify --expect-credential`` checks the value. Together
 with the signature checks, this shows that the key that signed is a
 restricted key in the TPM that holds the endorsement key.
@@ -581,12 +608,12 @@ It checks, in this order:
    with events after boot, ``--allow-runtime-events`` decides; each
    ``--expect-pcr`` matches the quote.
 
-``predict`` prints ``set_digest``, ``init_event`` and
-``register_at_boot`` from the certificates, the artifacts and the tree
-root, using the target's own functions, and ``register_after_events``
-for ``--event`` arguments. With ``--bind-pcr=9=<hex>``,
-``--bind-pcr=11=<hex>`` and ``--writer-public=<hex>`` it also prints the
-register's name, the anchor string and ``pcr9_after_anchor``.
+``predict`` prints the set digest, the init event and the register at
+boot from the certificates, the artifacts and the tree root, using the
+target's own functions, and the register after events for ``--event``
+arguments. With ``--bind-pcr 9=<hex>``, ``--bind-pcr 11=<hex>`` and
+``--writer-public <hex>`` it also prints the register's NV name, the
+anchor string and PCR 9 after the anchor.
 :doc:`/reference/cli/attest-verify` and
 :doc:`/reference/cli/attest-predict` list the options.
 
@@ -672,7 +699,7 @@ The verifier checks what it is asked to check.
 A config PCR is a shared register.
     The guard reserves the configured PCR, but it is also a PCR other
     software may expect to own, and its value at the first event is
-    whatever it held. The config NvPCR is Shirudo's alone and starts at a
+    whatever it held. The config NvPCR is shirudo's alone and starts at a
     known value.
 
 PCR 11 needs a measured UKI boot.
@@ -681,7 +708,7 @@ PCR 11 needs a measured UKI boot.
     only the anchor in PCR 9 to tell an initrd binding from a later one.
 
 The evidence is classical.
-    TPMs sign with ECDSA P-256 and the writer is RSA-3072, while the
+    TPMs sign with ECDSA P-384 and the writer is RSA-3072, while the
     artifacts the evidence describes are signed with ML-DSA-87.
 
 Related
@@ -705,7 +732,7 @@ the BPF program and the unit test include the same code.
 
 The policy is frozen during authenticated initialization:
 
-* Only the full Shirudo task role may mutate the measurement register
+* Only the full shirudo task role may mutate the measurement register
   ``0x01818E00``: definition, deletion, extension, writes, increments, bit
   changes, authorization changes and read/write locks.
 * Only the full role may extend, reset or change the authorization of the
@@ -718,7 +745,7 @@ The policy is frozen during authenticated initialization:
   names.
 * Every other PCR stays the platform's. systemd's ``systemd-pcrmachine`` and
   ``systemd-pcrfs`` extend PCR 15 as root, for example.
-* The config NvPCR ``0x01818E04`` is Shirudo's: every mutation, extensions
+* The config NvPCR ``0x01818E04`` is shirudo's: every mutation, extensions
   included, needs the full role. With it, the config PCR is free, so PCR 13
   is systemd-stub's again.
 * Hierarchy changes, clear, global write locks, shutdown and other

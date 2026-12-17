@@ -5,6 +5,11 @@ description: Runs shirudo's tests and its test VM, and decides which tier a test
 
 # Testing
 
+When adding or changing a test dependency, test container or dependency
+manifest, check `.github/dependabot.yml`. Add any uncovered directory
+for an ecosystem Dependabot supports; give unsupported version sources
+an explicit update path in the relevant skill or documentation.
+
 `Documentation/contribute/testing/testing.rst` is the reference: the
 tiers, the families and how tests are named, and the VM under "Boot an
 interactive VM" and "Run a target test by hand".
@@ -52,10 +57,10 @@ make -C tools/xtop tests                    # xtop: tsc and bun test, needs bun
 ```
 
 The end2end tier runs node A's tests, t9101 to t9107, over SSH, then
-the host tests t9109 to t9114 in rounds on fresh nodes, against the
-keepalive backend `host.sh` starts. The `end2end-tests` skill says what
-each round boots, what the host needs and where each log goes;
-"Run the end-to-end tests" in `testing.rst` has the whole run.
+the host tests t9109 to t9115, t9121 and t9122 in rounds on fresh nodes,
+against the keepalive backend `host.sh` starts. The `end2end-tests`
+skill says what each round boots, what the host needs and where each
+log goes; "Run the end-to-end tests" in `testing.rst` has the whole run.
 
 Host tests run as they are. A target test, `t?1??`, runs in a fresh VM
 per family, which needs KVM, an unlimited `ulimit -l`, the test kernel
@@ -70,9 +75,9 @@ runs the same suite through `.github/scripts/tests.sh`, as root.
 - The host tiers print TAP. Look for `not ok`, `runtime error:` and
   `ERROR: AddressSanitizer`, and read the reason of every `# SKIP`: a
   skip can hide a failure. `grep -nE '^not ok|runtime error:|ERROR:
-  AddressSanitizer|# SKIP'` finds each. t3004 skips when the arena serializer does
-  not build, so a sanitizer abort in `shirudo-build` reads as a skip
-  there.
+  AddressSanitizer|# SKIP'` finds each. shirudo needs BPF arenas, so
+  t3004 fails when the arena serializer does not build, a `vmlinux.h`
+  without `BPF_MAP_TYPE_ARENA` included, and prints the build output.
 - A family's target tests print only `[test-vm] result: PASS` or
   `FAIL`. Their TAP output is in
   `build/test-vm/vms/<name>/result/guest.log`, the exit status in

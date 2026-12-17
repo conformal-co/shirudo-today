@@ -53,7 +53,8 @@ fixture_failed() {
 	test_done
 }
 
-INIT=$("$S" attest predict --cert="$WORK/keys/cert.der" | sed -n 's/^init_event: //p')
+INIT=$("$S" attest predict --json --cert="$WORK/keys/cert.der" |
+	python3 -c 'import json, sys; print(json.load(sys.stdin)["init_event"])')
 [ -n "$INIT" ] && "$R" init "$INIT" >"$WORK/nv-init" ||
 	fixture_failed "TPM register fixture initialization failed"
 CHAIN=$(sed -n 's/^value=//p' "$WORK/nv-init")
@@ -86,7 +87,7 @@ test_expect_success 'genuine TPM evidence verifies against the operator root and
 	verify "$WORK/b.json" >"$WORK/verified" &&
 	grep -q "^  OK    config: config root history matches the quoted PCR" "$WORK/verified" &&
 	grep -qx "  OK    register after quote: same index and value on both sides of the PCR quote" "$WORK/verified" &&
-	grep -qx "verdict: ok" "$WORK/verified"
+	grep -qx "Verdict: *OK" "$WORK/verified"
 '
 
 test_expect_success 'the TPM signatures order the two register readings around the quote' '
@@ -129,7 +130,7 @@ test_expect_success 'the earlier boot selection also verifies against its correc
 	"$S" attest verify --evidence="$WORK/a.json" --nonce="$NONCE" \
 		--ak-name="$(field "$WORK/a.json" ak.name)" --expect-chain="$CHAIN" \
 		--expect-config-root="$ROOT_A" --expect-config-pcr=15 >"$WORK/a-verified" &&
-	grep -qx "verdict: ok" "$WORK/a-verified"
+	grep -qx "Verdict: *OK" "$WORK/a-verified"
 '
 
 test_expect_success 'wrong expected roots, PCR choices and incomplete approval flags are refused' '
@@ -205,7 +206,7 @@ test_expect_success 'an inconsistent config history names the check it fails' '
 	! verify "$WORK/bad-reordered.json" >"$WORK/reordered-report" 2>/dev/null &&
 	grep -qx "  FAIL  config: the events are one boot event followed by updates in sequence" \
 		"$WORK/reordered-report" &&
-	grep -qx "verdict: fail" "$WORK/reordered-report"
+	grep -qx "Verdict: *FAIL" "$WORK/reordered-report"
 '
 
 # An isolated extend index with an unwritten branch for its first extend
@@ -243,7 +244,7 @@ test_expect_success 'both NV registers are certified across the same PCR quote' 
 		--expect-config-nvpcr="$(field "$WORK/nvpcr.json" config_nvpcr.name)" \
 		>"$WORK/nvpcr-report" &&
 	grep -q "^  OK    config NvPCR after quote: same index and value" "$WORK/nvpcr-report" &&
-	grep -qx "verdict: ok" "$WORK/nvpcr-report"
+	grep -qx "Verdict: *OK" "$WORK/nvpcr-report"
 '
 
 test_expect_success 'pending effects prevent evidence collection despite a measured selection' '
@@ -260,7 +261,7 @@ test_expect_success 'evidence without config verifies the patch register alone' 
 	"$S" attest verify --evidence="$WORK/legacy.json" --nonce="$NONCE" \
 		--ak-name="$(field "$WORK/legacy.json" ak.name)" \
 		--expect-chain="$CHAIN" >"$WORK/legacy-report" &&
-	grep -qx "verdict: ok" "$WORK/legacy-report" &&
+	grep -qx "Verdict: *OK" "$WORK/legacy-report" &&
 	! verify "$WORK/legacy.json" >/dev/null
 '
 

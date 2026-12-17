@@ -41,9 +41,15 @@ Operator host
      - Self-signed X.509 certificate of the signing key, DER.
    * - ``<keys-dir>/signing_key.pem.new``, ``cert.der.new``,
        ``signing_key.pem.old``
-     - ``genkey --force``
+     - ``genkey``
      - ``0600``
-     - Transient during a key replacement.
+     - Staging files during generation or replacement. The backup is
+       present only during replacement.
+   * - ``./.shirudo-pull-*``
+     - ``bpm pull``
+     - As for the downloaded package
+     - Package download before publication. Safe to remove after the
+       command has stopped.
    * - ``/var/lib/shirudo/upatches/<name>.upatch``
      - none
      - none
@@ -142,6 +148,13 @@ the label as foreign. In the initrd, ``init`` binds
      - ``bpm install``, ``uninstall``, ``upgrade``
      - ``0600``
      - Installed packages.
+   * - ``bpm/pending-prepare.json``, ``pending-unload.json``,
+       ``pending-load.json``, ``pending-remove.json``,
+       ``pending-undo.json``, ``pending-restore.json``
+     - ``bpm install``, ``uninstall``, ``upgrade``
+     - ``0600``
+     - One pending package at a time. The filename records the phase a
+       retry must finish.
    * - ``bpm/repos/<source>/index.json``
      - ``bpm repo update``
      - ``0600``
@@ -163,8 +176,9 @@ the label as foreign. In the initrd, ``init`` binds
      - ``bpm tree sync``
      - ``0600``
      - Tree cursor: tree id, last sequence number and projection root,
-       and the generation, manifest digest and head of the publication
-       the target last accepted.
+       the generation, manifest digest and head of the publication
+       the target last accepted, and the repository and reference it
+       last synced the tree from.
    * - ``bpm/upatch-tree/tree-eventlog``
      - ``bpm tree sync``
      - ``0600``
@@ -188,6 +202,24 @@ the label as foreign. In the initrd, ``init`` binds
      - ``0600``
      - ``skipped: module not loaded`` for an ``add`` operation whose
        target is absent.
+   * - ``bpm/tree-leaving.json``
+     - ``bpm tree sync``
+     - ``0600``
+     - A leave of the upatch tree in progress: the tree being left, the
+       generation, cursor and projection root it is left at, the
+       tree it is left for, and the generation, manifest digest and
+       head of the segment the join of that tree starts at, its first
+       or the one whose snapshot the node joins through, with that
+       snapshot's ``seq``, history root and manifest digest. The state
+       of the tree joined starts from them. Removed when the leave is
+       over.
+   * - ``bpm/tree-left.json``
+     - ``bpm tree sync``
+     - ``0600``
+     - The trees the target left, at most 64, each with the generation
+       and cursor it was left at. It refuses an older publication when
+       the target joins one of them again. A 65th tree takes the place
+       of the one left longest ago.
    * - ``config-update/lock``, ``state``, ``events``
      - ``init``, ``image update``
      - ``0600``
@@ -198,14 +230,26 @@ the label as foreign. In the initrd, ``init`` binds
      - Candidate config for the next TPM boot and its parent activation
        sequence and boot counts. Removed on cancellation, successful
        boot initialization or a live update to a different root.
-   * - ``images/<root-hash>.img``, ``.verity``, ``.roothash``, ``.p7s``
+   * - ``images/<root-hash>/image.img``, ``.verity``, ``.roothash``, ``.p7s``
      - ``image update``, ``image stage``
      - ``0600``
-     - Fetched config images, named by their dm-verity root hash.
+     - Fetched config images, with a directory named by their dm-verity
+       root hash. Existing flat cache prefixes remain readable.
    * - ``images/incoming-XXXXXX/``
      - ``image update``, ``image stage``
      - none
-     - Staging directory of a fetch.
+     - Staging directory of a fetch. The next fetch removes one that a
+       killed fetch left behind.
+   * - ``enrolled``
+     - ``attest enroll``
+     - ``0644``
+     - What an enrollment service enrolled this target as: the
+       attestation key's name, the node ID, the ``enroll.url`` of the
+       service and a digest of the tenant token, one per line, the
+       digest under a tag of its own, never the token's plain SHA-256,
+       which a backend may keep to check the token. ``attest enroll`` sends nothing
+       while it names the TPM's attestation key, the configured service
+       and the configured token, and ``status`` reports it. Removing it makes the target enroll again.
 
 The paths in the table are relative to ``/var/lib/shirudo/``.
 
@@ -316,8 +360,7 @@ to ``/run/shirudo/runtime/``.
    * - Path
      - Content
    * - ``usr/bin/shirudo``
-     - The runtime binary. ``shirudo.service`` runs it through the
-       generated drop-in.
+     - The runtime binary, which the shipped services start.
    * - ``usr/bin/<name>``
      - Binaries added with ``--extra-binary``.
    * - ``etc/shirudo/shirudo.conf``
@@ -356,6 +399,9 @@ name under ``/etc/shirudo``.
      - upatch tree source.
    * - ``etc/shirudo/node.labels``
      - Labels that tree selectors match.
+   * - ``etc/shirudo/map-export.env``
+     - Environment file that systemd reads for ``shirudo-keepalive.service``
+       and ``shirudo-map-export.service``.
    * - ``keys/trusted/``
      - Vouched BPF signing certificates.
    * - ``keys/revoked/``
@@ -454,6 +500,11 @@ written as ``~d``.
      - The upatch's maps, less those whose name contains ``.`` or starts
        with ``obs_i_``.
 
+A upatch that boot restore left out, because its uprobe target was
+missing or another build, has an empty directory
+``unrestored/<bpffs-name>/`` instead, whose extended attributes say
+which file and why. It holds no pin and lasts until the next boot.
+
 Extended attributes
 -------------------
 
@@ -493,6 +544,32 @@ Extended attributes
        attach and pin, read by ``upatch unload`` for the
        ``payload_mismatch`` check. The bpffs guards refuse setting or
        removing it to any other task (``PinXattr``).
+   * - ``security.bpf.shirudo.probed``
+     - Each ``upatches/<bpffs-name>/`` directory of a upatch with a
+       uprobe program.
+     - 16 bytes for each such program, in program order: the device and
+       the inode number of the file the load put its probes in, each a
+       ``__u64`` in the target's byte order. Set after attach and pin,
+       before the payload, read by ``status`` for ``BinariesCovered``.
+       Guarded as the payload is (``PinXattr``).
+   * - ``security.bpf.shirudo.uprobe``
+     - Each ``upatches/<bpffs-name>/`` directory of a upatch with a
+       ``uprobe`` or ``uretprobe`` program.
+     - The path the first such program's section names, as signed and
+       without a terminator. Set after attach and pin, before the
+       payload. ``status``, ``upatch get`` and the map export read it
+       for the location of a upatch whose first link is that program's,
+       because the kernel names the file of such a link
+       ``/proc/self/fd/<n>``, the descriptor the load attached through.
+       Guarded as the payload is (``PinXattr``).
+   * - ``security.bpf.shirudo.target``, ``security.bpf.shirudo.why``
+     - Each ``unrestored/<bpffs-name>/`` directory in the private bpffs.
+     - The path of the uprobe target boot restore left the upatch out
+       for, and ``not restored at boot: missing`` or ``not restored at
+       boot: another build``. Set by ``init``, read by ``status`` for
+       ``BinariesCovered``, guarded the same way. A load of the upatch
+       or its unload directive removes the second, and the directory
+       stays until the next boot.
 
 Host configuration
 ------------------
@@ -518,12 +595,6 @@ Host configuration
      - Tree source of a host without a config image.
    * - ``/etc/shirudo/node.labels``
      - Node labels of a host without a config image.
-   * - ``/etc/shirudo/init.env``
-     - ``EnvironmentFile`` of ``shirudo.service``. The runtime drop-in
-       clears it.
-   * - ``/etc/shirudo/map-export.env``
-     - ``EnvironmentFile`` of ``shirudo-keepalive.service`` and
-       ``shirudo-map-export.service``.
    * - ``/etc/shirudo/bpm/environment``
      - ``EnvironmentFile`` of ``shirudo-bpm-repo-update.service`` and
        ``shirudo-bpm-tree-sync.service``.
@@ -579,7 +650,7 @@ Temporary files
 
 The target commands create none. ``bpm info`` and ``bpm key`` keep a
 downloaded package in a memory file, ``memfd:shirudo-bpm-package``, and
-``upatch map --s3-uri`` its snapshot in ``memfd:shirudo-map-snapshot``:
+``upatch map`` its S3 snapshot in ``memfd:shirudo-map-snapshot``:
 a file of ``/tmp`` or of ``TMPDIR``, which root chooses, could be
 created in a sealed directory bound there, with the label and content
 from a registry.

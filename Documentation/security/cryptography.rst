@@ -38,7 +38,7 @@ Signatures
        certificate in the signed config image
    * - Tree publication
      - The publication document
-     - ``shirudo bpm tree append``
+     - ``shirudo bpm tree create`` and ``shirudo bpm tree append``
      - ``shirudo bpm tree sync``, against the active config's trusted
        set, each member also in ``.bpf``
    * - Config root
@@ -77,15 +77,17 @@ All five use one format, produced by one function on the operator:
   the operator host
 
 ``shirudo genkey`` creates the ML-DSA-87 key and a self-signed X.509
-certificate. ``shirudo keys vouch``, ``shirudo keys add`` and the image
-tooling for the config certificate refuse a certificate whose key is not
-ML-DSA-87.
+certificate. ``shirudo keys vouch``, ``shirudo keys add``, ``shirudo bpm
+config register add``, ``shirudo bpm key add`` and the image generators,
+for every certificate a target of the image is to trust, refuse a
+certificate whose key is not ML-DSA-87.
 
 What accepts other algorithms
 -----------------------------
 
-The ML-DSA-87 rule is enforced where shirudo signs, not everywhere it
-verifies:
+The ML-DSA-87 rule is enforced where shirudo signs, where it checks a
+signature itself and where it enrolls a certificate for the kernel,
+which does not know the rule:
 
 .. list-table::
    :header-rows: 1
@@ -95,27 +97,24 @@ verifies:
      - Accepts
    * - Kernel, loader signatures
      - Any algorithm the kernel's X.509 and PKCS#7 code supports for a
-       certificate in ``.bpf``. ``init`` enrolls the runtime image's
-       certificate and the vouched signers without checking their
-       algorithm. The pre-flight check ``cert_algorithm`` refuses
-       anything but ML-DSA-87, but in the initrd it reads
-       ``/etc/shirudo/keys``, not that set (threat model U4).
-   * - Target, Java upatch signatures
-     - Any algorithm OpenSSL supports for a certificate of the runtime's
-       set that ``.bpf`` holds, as for the kernel's check of a loader
-       (threat model T15).
+       certificate in ``.bpf``. ``init`` enrolls only ML-DSA-87
+       certificates there: it refuses a trusted set in which the runtime
+       image's certificate or a vouched signer holds any other key
+       (threat model T8).
+   * - shirudo, indexes, tree publications, vouches and Java upatches
+     - ML-DSA-87 alone. A certificate with any other key verifies
+       nothing, whatever signed the content.
    * - Target, config roots
      - ML-DSA-87 under one of the runtime bootstrap's config certificates.
        The target checks this exact set before the kernel's dm-verity
-       signature check (threat model A7).
-   * - ``shirudo bpm``, indexes and tree publications
-     - Whatever algorithm the repository certificate or active BPF signer holds
-       (threat model U4).
-   * - Vouch check on the target
-     - Whatever algorithm the vouching certificate holds; the vouched
-       certificate's algorithm is not checked on the target.
-   * - TLS peers and endorsement key certificates
+       signature check, which otherwise accepts any algorithm the kernel
+       supports (threat model A7).
+   * - TLS peers
      - Whatever their certificate authorities use (residual risk R9).
+   * - Endorsement key certificates
+     - A certificate for the P-384 or RSA-2048 endorsement key of the
+       evidence, with a chain that passes authentication level 2 (the TPM
+       table below, residual risks R9 and R10).
 
 Certificate validity
 --------------------
@@ -152,8 +151,8 @@ Digests
      - SHA-256
      - A domain tag (``shirudo-init``, ``shirudo-upatch``,
        ``shirudo-unload``, ``shirudo-java``, ``shirudo-java-unload``,
-       ``shirudo-key-revoke``, ``shirudo-tree``) followed by the event's
-       fields
+       ``shirudo-key-revoke``, ``shirudo-tree``, ``shirudo-tree-leave``)
+       followed by the event's fields
    * - Register value
      - SHA-256
      - The TPM's NV extend: the old value followed by the event
@@ -189,17 +188,29 @@ Every HTTPS connection, to a registry, an image download or a
 collector, uses the same policy:
 
 - TLS 1.3 only.
-- Key exchange groups ``X25519MLKEM768`` (preferred) and
-  ``SecP256r1MLKEM768``, both hybrid with ML-KEM-768.
+- Key exchange groups ``SecP384r1MLKEM1024`` (preferred),
+  ``X25519MLKEM768`` and ``SecP256r1MLKEM768``. All three are hybrid.
+  The first combines ECDH with ML-KEM-1024, the other two with
+  ML-KEM-768. The client sends key shares for the first two, and the
+  server selects the group.
 - ``tls.classical_hosts`` in the runtime image's bootstrap settings
-  lists exact host names that may also use ``X25519`` and
-  ``secp256r1``. Each host of a redirect must be listed itself, and
+  lists exact host names that may also use ``secp384r1``, ``secp521r1``
+  and ``X25519``. For such a host the client sends a third key share,
+  for ``secp384r1``, which a server that has the curve can select
+  without a second round trip. The other two are for a server without
+  that curve, and the server selects the group. Plain ``secp256r1`` is
+  not offered. Each host of a redirect must be listed itself, and
   shirudo logs a warning when a classical group is negotiated.
 - Cipher suites: OpenSSL's TLS 1.3 defaults; shirudo does not set them.
 - The peer certificate is verified against the system's certificate
   authorities, or a CA file that ``BPM_OCI_CA_FILE`` or the export
   settings name. ``map_export.otel_insecure`` turns verification off
   for a collector.
+- For mutual TLS with a collector,
+  ``OTEL_EXPORTER_OTLP_[<SIGNAL>_]CLIENT_CERTIFICATE`` and
+  ``OTEL_EXPORTER_OTLP_[<SIGNAL>_]CLIENT_KEY`` name a client certificate
+  and its key, both or neither. shirudo passes the two PEM files to
+  libcurl and does not restrict the key's algorithm.
 
 TPM
 ---
@@ -212,23 +223,34 @@ TPM
      - Algorithm
      - Use
    * - Attestation key
-     - ECDSA on NIST P-256 with SHA-256; a restricted signing primary
+     - ECDSA on NIST P-384 with SHA-384; a restricted signing primary
        with a fixed template under the endorsement hierarchy
      - Signs ``TPM2_Quote`` and ``TPM2_NV_Certify`` with the verifier's
        nonce, up to 64 bytes. The operator pins its name after enrollment.
    * - Endorsement key
-     - The TCG default template, RSA-2048 with the exponent 65537 or ECC
-       P-256, with AES-128 in CFB mode as its symmetric algorithm
-     - Credential activation for ``shirudo attest challenge``; the ECC
-       primary also salts TPM sessions, with its name frozen at init
+     - The TCG high-range template on NIST P-384, named with SHA-384,
+       with AES-256 in CFB mode as its symmetric algorithm, or the
+       default RSA-2048 one with AES-128
+     - Credential activation for ``shirudo attest challenge``
+   * - Session key
+     - The TCG default ECC endorsement key template on NIST P-384: a
+       restricted decryption primary under the endorsement hierarchy,
+       AES-128-CFB as its symmetric algorithm
+     - Salts TPM sessions with ECDH and KDFe with SHA-256 and the label
+       ``SECRET``; its name is frozen at init
    * - Credential
-     - RSA-OAEP with SHA-256 and the label ``IDENTITY`` for an RSA
-       endorsement key, or an ephemeral ECDH on P-256 with KDFe for an
-       ECC one; then KDFa with HMAC-SHA256, AES-128-CFB and HMAC-SHA256
+     - An ephemeral ECDH on P-384 with the endorsement key and KDFe with
+       SHA-384; then KDFa with HMAC-SHA-384, AES-256-CFB and HMAC-SHA-384.
+       For an RSA endorsement key, RSA-OAEP with SHA-256 and the label
+       ``IDENTITY``; then KDFa with HMAC-SHA256, AES-128-CFB and
+       HMAC-SHA256
      - Made in software by ``shirudo attest challenge`` on the operator
    * - Endorsement certificate chain
-     - X.509, verified with OpenSSL against the ``--ek-ca`` bundle; an
-       intermediate in the bundle counts as a trust anchor
+     - X.509, verified with OpenSSL against the ``--ek-ca`` bundle at
+       authentication level 2. Keys with less than 112 bits of security,
+       such as an RSA-1024 issuer, are refused, and so are SHA-1 and MD5
+       signatures on certificates below the trust anchor. An
+       intermediate in the bundle counts as a trust anchor.
      - ``shirudo attest challenge``
    * - NV writer
      - RSA-3072, exponent 65537, RSASSA-PKCS1-v1_5 with SHA-256; an
@@ -249,16 +271,16 @@ TPM
 
 Sessions and authorization:
 
-- SHA-256 HMAC and policy sessions are salted with the standard ECC
-  endorsement primary whose name ``init`` freezes. Successful responses,
+- SHA-256 HMAC and policy sessions are salted with the session key
+  whose name ``init`` freezes. Successful responses,
   including NV, PCR and clock readbacks, are authenticated. The HMAC
   session has the audit attribute to cover commands without an
   authorization handle.
 - The sessions are unbound and have no symmetric algorithm: parameters
   are not encrypted. The owner authorization from ``tpm.owner_auth`` is
   used in HMAC authorization, not transmitted as a password. Initial
-  endorsement-primary creation uses the empty endorsement authorization
-  and trusts the initrd's TPM device.
+  session key creation uses the empty endorsement authorization and
+  trusts the initrd's TPM device.
 
 Key custody
 -----------
@@ -280,7 +302,7 @@ Key custody
      - With the operator
      - Signs config roots; its certificate travels in the runtime image
        and is enrolled in ``.dm-verity``.
-   * - Attestation, endorsement and NV writer keys
+   * - Attestation, endorsement, session and NV writer keys
      - In the TPM
      - The private parts never leave the TPM. The primaries are
        recreated from their templates when needed. The NV writer's seed
@@ -288,10 +310,19 @@ Key custody
    * - TPM owner password
      - ``tpm.owner_auth`` in the runtime image's settings
      - Readable by root on the target (residual risk R20).
+   * - OTLP client key
+     - The PEM file that ``OTEL_EXPORTER_OTLP_[<SIGNAL>_]CLIENT_KEY``
+       names, on the host that exports
+     - Optional, for mutual TLS with a collector. shirudo does not
+       create it. It passes the path to libcurl without a passphrase
+       and checks neither the file's mode nor the key's algorithm.
 
 Related
 -------
 
-- :doc:`threat-model`, threats T5, T8 and T9 and residual risk R9
+- :doc:`threat-model`, assumption A16, threats T5, T8 and T9 and
+  residual risks R9 and R25
 - :doc:`/concepts/background/bpf-signing` and
   :doc:`/concepts/background/tpm` for the background
+- :doc:`/concepts/background/pqc` for which uses are post-quantum and
+  why the TPM keys are classical

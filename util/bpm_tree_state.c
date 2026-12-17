@@ -23,6 +23,7 @@
 #include <shirudo/misc.h>
 #include <shirudo/string.h>
 
+#include "bpm_oci.h"
 #include "bpm_tree.h"
 #include "chain.h"
 #include "crypto.h"
@@ -542,6 +543,277 @@ int tree_pending_write(const struct tree_operation *op)
 	return seal_write_file(BPM_TREE_PENDING_PATH, buf, e.len, 0600);
 }
 
+/*
+ * The snapshot a leave joins through is recorded whole, at a seq within
+ * the segment that names it, or as seq 0 and nothing else.
+ */
+static bool tree_leaving_snapshot_valid(const struct tree_leaving *l)
+{
+	__u8 digest[32];
+
+	if (!l->join_seq)
+		return !l->join_history_root[0] && !l->join_snapshot_digest[0];
+	return l->join_seq > 0 && l->join_seq <= l->join_head_seq &&
+	       hex32_valid(l->join_history_root) &&
+	       !sha256_digest_decode(l->join_snapshot_digest, digest);
+}
+
+int tree_leaving_parse(const char *body, size_t len,
+		       struct tree_leaving *out)
+{
+	__s64 schema = 0;
+	struct json_field fields[] = {
+		{ "schema", JSON_T_INT, &schema, 0, 0, NULL, 0 },
+		{ "tree_id", JSON_T_STRING, out->tree_id,
+		  sizeof(out->tree_id), 0, NULL, 0 },
+		{ "generation", JSON_T_INT, &out->generation, 0, 0, NULL, 0 },
+		{ "last_seq", JSON_T_INT, &out->last_seq, 0, 0, NULL, 0 },
+		{ "projection_root", JSON_T_STRING, out->projection_root,
+		  sizeof(out->projection_root), 0, NULL, 0 },
+		{ "to", JSON_T_STRING, out->to, sizeof(out->to), 0, NULL, 0 },
+		{ "join_generation", JSON_T_INT, &out->join_generation, 0, 0,
+		  NULL, 0 },
+		{ "join_manifest_digest", JSON_T_STRING,
+		  out->join_manifest_digest,
+		  sizeof(out->join_manifest_digest), 0, NULL, 0 },
+		{ "join_head_seq", JSON_T_INT, &out->join_head_seq, 0, 0, NULL,
+		  0 },
+		{ "join_seq", JSON_T_INT, &out->join_seq, 0, 0, NULL, 0 },
+		{ "join_history_root", JSON_T_STRING, out->join_history_root,
+		  sizeof(out->join_history_root), 0, NULL, 0 },
+		{ "join_snapshot_digest", JSON_T_STRING,
+		  out->join_snapshot_digest,
+		  sizeof(out->join_snapshot_digest), 0, NULL, 0 },
+	};
+	__u8 digest[32];
+	size_t i;
+	int ret;
+
+	*out = (struct tree_leaving){};
+	ret = json_parse(body, len, fields, ARRAY_SIZE(fields));
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(fields); i++) {
+		if (!fields[i].seen)
+			return -EINVAL;
+	}
+	if (schema != 1 || out->generation < 0 || out->last_seq < 0 ||
+	    !bpm_package_name_ok(out->tree_id) ||
+	    !bpm_package_name_ok(out->to) || !strcmp(out->tree_id, out->to) ||
+	    !hex32_valid(out->projection_root) || out->join_generation < 0 ||
+	    out->join_head_seq < 0 ||
+	    sha256_digest_decode(out->join_manifest_digest, digest) ||
+	    !tree_leaving_snapshot_valid(out))
+		return -EINVAL;
+	return 0;
+}
+
+int tree_leaving_read(struct tree_leaving *out)
+{
+	size_t len;
+	char *body;
+	int ret;
+
+	ret = read_file(BPM_TREE_LEAVING_PATH, 64u * 1024u, &body, &len);
+	if (ret)
+		return ret;
+	ret = tree_leaving_parse(body, len, out);
+	xfree(body, len + 1);
+	return ret;
+}
+
+int tree_leaving_write(const struct tree_leaving *l)
+{
+	char buf[1024];
+	struct json_emit e = { .buf = buf, .cap = sizeof(buf) };
+	int ret;
+
+	json_obj_open(&e);
+	json_kv_int(&e, "schema", 1);
+	json_kv_string(&e, "tree_id", l->tree_id);
+	json_kv_int(&e, "generation", l->generation);
+	json_kv_int(&e, "last_seq", l->last_seq);
+	json_kv_string(&e, "projection_root", l->projection_root);
+	json_kv_string(&e, "to", l->to);
+	json_kv_int(&e, "join_generation", l->join_generation);
+	json_kv_string(&e, "join_manifest_digest", l->join_manifest_digest);
+	json_kv_int(&e, "join_head_seq", l->join_head_seq);
+	json_kv_int(&e, "join_seq", l->join_seq);
+	json_kv_string(&e, "join_history_root", l->join_history_root);
+	json_kv_string(&e, "join_snapshot_digest", l->join_snapshot_digest);
+	json_obj_close(&e);
+	if (e.err)
+		return e.err;
+	ret = seal_mkdir_p(BPM_VAR_DIR, 0700);
+	if (ret)
+		return ret;
+	return seal_write_file(BPM_TREE_LEAVING_PATH, buf, e.len, 0600);
+}
+
+/* The mark one element of "trees" is parsed into, for that element only. */
+struct left_entry {
+	struct tree_left	*left;
+	struct tree_left_mark	mark;
+	const struct json_field	*fields;
+};
+
+/* Where left holds tree_id, or -1. */
+static int left_find(const struct tree_left *left, const char *tree_id)
+{
+	int i;
+
+	for (i = 0; i < left->n; i++) {
+		if (!strcmp(left->marks[i].tree_id, tree_id))
+			return i;
+	}
+	return -1;
+}
+
+static int left_entry(void *arg)
+{
+	struct left_entry *e = arg;
+	struct tree_left *left = e->left;
+	int ret = 0;
+
+	if (!e->fields[0].seen || !e->fields[1].seen || !e->fields[2].seen ||
+	    !bpm_package_name_ok(e->mark.tree_id) || e->mark.generation < 0 ||
+	    e->mark.last_seq < 0 || left_find(left, e->mark.tree_id) >= 0)
+		ret = -EINVAL;
+	else if (left->n == TREE_LEFT_MAX)
+		ret = -E2BIG;
+	else
+		left->marks[left->n++] = e->mark;
+	e->mark = (struct tree_left_mark){};
+	return ret;
+}
+
+int tree_left_parse(const char *body, size_t len, struct tree_left *out)
+{
+	struct left_entry entry = { .left = out };
+	struct json_field mark[] = {
+		{ "tree_id", JSON_T_STRING, entry.mark.tree_id,
+		  sizeof(entry.mark.tree_id), 0, NULL, 0 },
+		{ "generation", JSON_T_INT, &entry.mark.generation, 0, 0,
+		  NULL, 0 },
+		{ "last_seq", JSON_T_INT, &entry.mark.last_seq, 0, 0, NULL,
+		  0 },
+	};
+	struct json_array trees = { left_entry, &entry };
+	__s64 schema = 0;
+	struct json_field fields[] = {
+		{ "schema", JSON_T_INT, &schema, 0, 0, NULL, 0 },
+		{ "trees", JSON_T_ARRAY, &trees, 0, 0, mark,
+		  ARRAY_SIZE(mark) },
+	};
+	int ret;
+
+	out->n = 0;
+	entry.fields = mark;
+	ret = json_parse(body, len, fields, ARRAY_SIZE(fields));
+	if (!ret && (schema != 1 || !fields[1].seen))
+		ret = -EINVAL;
+	if (ret)
+		out->n = 0;
+	return ret;
+}
+
+int tree_left_read(struct tree_left *out)
+{
+	size_t len;
+	char *body;
+	int ret;
+
+	out->n = 0;
+	ret = read_file(BPM_TREE_LEFT_PATH, 64u * 1024u, &body, &len);
+	if (ret)
+		return ret == -ENOENT ? 0 : ret;
+	ret = tree_left_parse(body, len, out);
+	xfree(body, len + 1);
+	return ret;
+}
+
+int tree_left_write(const struct tree_left *left)
+{
+	struct json_emit e = { .cap = 64u * 1024u };
+	int i, ret;
+
+	e.buf = xmalloc(e.cap);
+	if (!e.buf)
+		return -ENOMEM;
+	json_obj_open(&e);
+	json_kv_int(&e, "schema", 1);
+	json_arr_open(&e, "trees");
+	for (i = 0; i < left->n; i++) {
+		json_obj_value_open(&e);
+		json_kv_string(&e, "tree_id", left->marks[i].tree_id);
+		json_kv_int(&e, "generation", left->marks[i].generation);
+		json_kv_int(&e, "last_seq", left->marks[i].last_seq);
+		json_obj_close(&e);
+	}
+	json_arr_close(&e);
+	json_obj_close(&e);
+	ret = e.err;
+	if (!ret)
+		ret = seal_mkdir_p(BPM_VAR_DIR, 0700);
+	if (!ret)
+		ret = seal_write_file(BPM_TREE_LEFT_PATH, e.buf, e.len, 0600);
+	xfree(e.buf, e.cap);
+	return ret;
+}
+
+int tree_left_add(struct tree_left *left, const struct tree_leaving *l)
+{
+	struct tree_left_mark mark = {};
+	int i = left_find(left, l->tree_id);
+
+	if (strscpy(mark.tree_id, l->tree_id, sizeof(mark.tree_id)) < 0)
+		return -EINVAL;
+	if (i >= 0)
+		mark = left->marks[i];
+	else if (left->n == TREE_LEFT_MAX)
+		i = 0;
+	/* Out of its place, or the oldest out of a full record. */
+	if (i >= 0) {
+		memmove(&left->marks[i], &left->marks[i + 1],
+			(size_t)(left->n - i - 1) * sizeof(mark));
+		left->n--;
+	}
+	mark.generation = max(mark.generation, l->generation);
+	mark.last_seq = max(mark.last_seq, l->last_seq);
+	left->marks[left->n++] = mark;
+	return 0;
+}
+
+int tree_left_allows(const struct tree_left *left,
+		     const struct tree_publication *pub)
+{
+	int i = left_find(left, pub->tree_id);
+
+	if (i >= 0 && (pub->generation < left->marks[i].generation ||
+		       pub->head_seq < left->marks[i].last_seq))
+		return -ERANGE;
+	return 0;
+}
+
+/*
+ * A join through a snapshot is recorded whole or not at all, its cursor
+ * lies within the snapshot, and the node's own cursor is 0 until the
+ * join is done and at or past the snapshot from then on.
+ */
+static bool tree_state_join_valid(const struct tree_state *s)
+{
+	__u8 digest[32];
+
+	if (!s->join_seq)
+		return !s->join_cursor && !s->join_history_root[0] &&
+		       !s->join_manifest_digest[0];
+	return s->join_seq > 0 && s->join_cursor >= 0 &&
+	       s->join_cursor <= s->join_seq &&
+	       (!s->last_seq || s->last_seq >= s->join_seq) &&
+	       hex32_valid(s->join_history_root) &&
+	       !sha256_digest_decode(s->join_manifest_digest, digest);
+}
+
 int tree_state_read(struct tree_state *out)
 {
 	__u8 *body, digest[32];
@@ -562,6 +834,18 @@ int tree_state_read(struct tree_state *out)
 		{ "head_seq", JSON_T_INT, &out->head_seq, 0, 0, NULL, 0 },
 		{ "segment_base_seq", JSON_T_INT, &out->segment_base_seq, 0, 0,
 		  NULL, 0 },
+		{ "endpoint", JSON_T_STRING, out->endpoint,
+		  sizeof(out->endpoint), 0, NULL, 0 },
+		{ "reference", JSON_T_STRING, out->reference,
+		  sizeof(out->reference), 0, NULL, 0 },
+		{ "join_seq", JSON_T_INT, &out->join_seq, 0, 0, NULL, 0 },
+		{ "join_cursor", JSON_T_INT, &out->join_cursor, 0, 0, NULL,
+		  0 },
+		{ "join_history_root", JSON_T_STRING, out->join_history_root,
+		  sizeof(out->join_history_root), 0, NULL, 0 },
+		{ "join_manifest_digest", JSON_T_STRING,
+		  out->join_manifest_digest,
+		  sizeof(out->join_manifest_digest), 0, NULL, 0 },
 	};
 	int ret;
 
@@ -578,6 +862,8 @@ int tree_state_read(struct tree_state *out)
 		ret = -EINVAL;
 	if (!ret && out->manifest_digest[0] &&
 	    sha256_digest_decode(out->manifest_digest, digest))
+		ret = -EINVAL;
+	if (!ret && !tree_state_join_valid(out))
 		ret = -EINVAL;
 	out->schema = (int)schema;
 	xfree(body, len + 1);
@@ -617,6 +903,15 @@ int tree_state_write(const struct tree_state *s)
 	json_kv_string(&e, "manifest_digest", s->manifest_digest);
 	json_kv_int(&e, "head_seq", s->head_seq);
 	json_kv_int(&e, "segment_base_seq", s->segment_base_seq);
+	json_kv_string(&e, "endpoint", s->endpoint);
+	json_kv_string(&e, "reference", s->reference);
+	if (s->join_seq) {
+		json_kv_int(&e, "join_seq", s->join_seq);
+		json_kv_int(&e, "join_cursor", s->join_cursor);
+		json_kv_string(&e, "join_history_root", s->join_history_root);
+		json_kv_string(&e, "join_manifest_digest",
+			       s->join_manifest_digest);
+	}
 	json_obj_close(&e);
 	if (e.err)
 		return e.err;
@@ -761,7 +1056,9 @@ static int outcome_parse(const char *text, size_t len,
 
 	*out = (struct outcome_line){};
 	if (json_parse(text, len, f, ARRAY_SIZE(f)) || schema != 1 ||
-	    out->seq <= 0 || !outcome_valid(out->outcome) ||
+	    out->seq <= 0 ||
+	    (!outcome_valid(out->outcome) &&
+	     out->outcome != TREE_OUTCOME_JOINED) ||
 	    hex_decode(projection, out->projection_root, 32) ||
 	    hex_decode(history, out->history_root, 32))
 		return -EBADMSG;
@@ -777,8 +1074,10 @@ struct outcomes {
 
 /*
  * Every seq has its line, so the next one is a whole line of seq + 1 or
- * the record is not one. A last line without its newline is an append
- * that did not finish, and counts as no line.
+ * the record is not one; only the first line of a node that joined
+ * through a snapshot is of the seq it joined at, with that outcome. A
+ * last line without its newline is an append that did not finish, and
+ * counts as no line.
  */
 static int outcomes_next(struct outcomes *o)
 {
@@ -800,7 +1099,9 @@ static int outcomes_next(struct outcomes *o)
 		have += (size_t)got;
 	}
 	newline = memchr(buf, '\n', have);
-	if (!newline || outcome_parse(buf, (size_t)(newline - buf), &next) ||
+	if (!newline || outcome_parse(buf, (size_t)(newline - buf), &next))
+		return -EBADMSG;
+	if (next.outcome == TREE_OUTCOME_JOINED ? o->end != 0 :
 	    next.seq != o->line.seq + 1)
 		return -EBADMSG;
 	o->line = next;
@@ -814,7 +1115,32 @@ static int outcomes_seek(struct outcomes *o, __s64 seq)
 
 	while (!ret && o->line.seq < seq)
 		ret = outcomes_next(o);
+	/* The node joined past seq, and has no line for it. */
+	if (!ret && o->line.seq > seq)
+		ret = -ERANGE;
 	return ret;
+}
+
+int tree_outcomes_join(__s64 seq, const __u8 projection_root[32],
+		       const __u8 history_root[32])
+{
+	struct outcome_line line = {
+		.seq = seq,
+		.outcome = TREE_OUTCOME_JOINED,
+	};
+	char buf[OUTCOME_LINE_MAX];
+	size_t len;
+	int ret;
+
+	if (seq <= 0)
+		return -EINVAL;
+	memcpy(line.projection_root, projection_root, 32);
+	memcpy(line.history_root, history_root, 32);
+	ret = outcome_emit(&line, buf, sizeof(buf) - 1, &len);
+	if (ret)
+		return ret;
+	buf[len++] = '\n';
+	return tree_atomic_write(BPM_TREE_OUTCOMES_PATH, buf, len);
 }
 
 int tree_outcome_append(__s64 seq, enum tree_outcome outcome,
@@ -862,6 +1188,9 @@ int tree_outcomes_read(__s64 from, __s64 to, __u8 *codes,
 	}
 	while (!ret && o.line.seq < to) {
 		ret = outcomes_next(&o);
+		/* From seq 0 on a record that starts at a join. */
+		if (!ret && o.line.outcome == TREE_OUTCOME_JOINED)
+			ret = -ERANGE;
 		if (!ret)
 			*codes++ = (__u8)o.line.outcome;
 	}
@@ -922,6 +1251,31 @@ int tree_eventlog_matches(const struct tree_state *s, int state_rc,
 	return 0;
 }
 
+void tree_leaving_emit(struct json_emit *e, const struct tree_leaving *l)
+{
+	json_obj_open_key(e, "leaving");
+	json_kv_string(e, "tree_id", l->tree_id);
+	json_kv_int(e, "last_seq", l->last_seq);
+	json_kv_string(e, "to", l->to);
+	json_obj_close(e);
+}
+
+/* The leave in progress: null without one, empty when it cannot be read. */
+static void tree_emit_leaving(struct json_emit *e)
+{
+	struct tree_leaving l;
+	int ret = tree_leaving_read(&l);
+
+	if (ret == -ENOENT) {
+		json_kv_null(e, "leaving");
+	} else if (ret) {
+		json_obj_open_key(e, "leaving");
+		json_obj_close(e);
+	} else {
+		tree_leaving_emit(e, &l);
+	}
+}
+
 void tree_emit_status(struct json_emit *e)
 {
 	struct tree_state s = {};
@@ -953,5 +1307,6 @@ void tree_emit_status(struct json_emit *e)
 		json_kv_null(e, "eventlog_projection_root");
 		json_kv_null(e, "eventlog_matches_state");
 	}
+	tree_emit_leaving(e);
 	json_obj_close(e);
 }

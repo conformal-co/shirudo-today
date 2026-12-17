@@ -22,7 +22,7 @@ Usage
 
 .. code-block:: none
 
-   shirudo upatch reconcile [--report=<path>]
+   shirudo upatch reconcile [--report <path>]
 
 Description
 -----------

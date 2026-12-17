@@ -8,6 +8,7 @@ cd "$(dirname "$0")/../.."
 . ./test-lib.sh
 
 SHIRUDO=$(cd .. && pwd)/shirudo
+SHB=$(cd .. && pwd)/tools/shirudo-build/shirudo-build
 COMPLETION=$(cd .. && pwd)/completion/shirudo.bash
 W=$(mktemp -d) || exit 1
 trap 'rm -rf "$W"' EXIT
@@ -54,6 +55,24 @@ test_expect_success 'a value gets what its placeholder asks for' '
 	grep -qx keys "$W/out"
 '
 
+test_expect_success 'a value or an argument that is no file offers none' '
+	(cd "$W" && complete_words upatch load --expect-chain "") >"$W/out" &&
+	! grep -q . "$W/out" &&
+	(cd "$W" && complete_words upatch unload --expect-version-id "") \
+		>"$W/out" &&
+	! grep -q . "$W/out" &&
+	(cd "$W" && complete_words bpm install "") >"$W/out" &&
+	! grep -q . "$W/out" &&
+	(cd "$W" && export SHIRUDO_BUILD="$SHB" &&
+		complete_words bpm config update "") >"$W/out" &&
+	! grep -q . "$W/out" &&
+	(cd "$W" && complete_words keys revoke "") >"$W/out" &&
+	! grep -q . "$W/out" &&
+	(cd "$W" && export SHIRUDO_BUILD="$SHB" &&
+		complete_words bpm tree create --accept-from "") >"$W/out" &&
+	! grep -q . "$W/out"
+'
+
 test_expect_success 'build offers each input it takes' '
 	mkdir "$W/in" &&
 	(cd "$W/in" &&
@@ -61,6 +80,19 @@ test_expect_success 'build offers each input it takes' '
 	(cd "$W/in" && complete_words build "") | sort >"$W/out" &&
 	printf "%s\n" a.bpf.c b.bpf.o c.jar d.py e.js f.zip g.tar >"$W/want" &&
 	cmp -s "$W/out" "$W/want"
+'
+
+test_expect_success 'help offers a command, then its subcommands' '
+	complete_words help up >"$W/out" &&
+	grep -qx upatch "$W/out" &&
+	complete_words help upatch "" >"$W/out" &&
+	grep -qx load "$W/out" && grep -qx map "$W/out" &&
+	(cd "$W" && complete_words help upatch load "") >"$W/out" &&
+	! grep -q . "$W/out" &&
+	"$SHIRUDO" help upatch load --list-cmds >"$W/out" 2>"$W/err" &&
+	test ! -s "$W/out" && test ! -s "$W/err" &&
+	"$SHIRUDO" help --list-opts >"$W/out" 2>"$W/err" &&
+	test ! -s "$W/out" && test ! -s "$W/err"
 '
 
 test_expect_success 'a leaf command lists no subcommands and logs nothing' '

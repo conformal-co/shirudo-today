@@ -39,8 +39,7 @@ Before you begin
 
   ``ulimit -l`` then prints ``unlimited``. Under a lower limit
   ``shirudo`` stops with ``hardening: cannot lock process memory``, and
-  ``make vm`` with ``cannot fingerprint the bundle's own certificate``
-  or ``cannot read the version_id of the bundle's shirudo``. The limit
+  ``make vm`` with ``the bundle's shirudo does not run here``. The limit
   belongs to the shell: set it in each terminal you run the commands of
   this guide in.
 - The local stack and the test VM, started from the root of your
@@ -108,8 +107,6 @@ Publish and deliver the sandbox
    .. code-block:: console
 
       operator$ tools/put-shields --version 1.0.0 --keys-dir "$KEYS" --catalog build/tutorial/sandbox.json --new-index oci://127.0.0.1:15444/hardening upatches/app-sandbox
-      wrote /tmp/shirudo-bpm-build.Fr0mUH/0.upatch (insns=9408 sig=4853 data=145888 sections=3 maps=5 progs=12 decoders=0 name=app-sandbox)
-      wrote /tmp/shirudo-bpm-build.Fr0mUH/0.unload.upatch (insns=1320 sig=4853 data=2832 sections=2 maps=1 progs=1 decoders=0 name=app-sandbox UNLOAD)
       put-shields: pushed oci://127.0.0.1:15444/hardening/app-sandbox:1.0.0 sha256:af1e98233268d1862b6835ed4dcf2d1f3c168198440733d478404d5588841bf7
       shirudo bpm tree append oci://127.0.0.1:15444/hardening/app-sandbox:1.0.0 --package-digest sha256:af1e98233268d1862b6835ed4dcf2d1f3c168198440733d478404d5588841bf7 oci://<registry>/<tree> --tree-id <tree-id>
 
@@ -154,9 +151,9 @@ Publish and deliver the sandbox
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
-        NAME                      LOADED  TYPE    KIND  PAYLOAD
-        app-sandbox               yes     load    bpf   c6d5d7e6214b1f23..
+      upatches (1):
+        NAME                      LOADED  ARCHIVED  TYPE    KIND  PAYLOAD
+        app-sandbox               yes     yes       load    bpf   c6d5d7e6214b1f23..
 
 5. Read the label the load put on the server's binary:
 
@@ -228,9 +225,9 @@ Run the server in its sandbox
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SYSTEM REFRESH VIEW shirudo.node_status_mv; SYSTEM WAIT VIEW shirudo.node_status_mv"
       operator$ docker exec -i shirudo-dev-clickhouse clickhouse-client --query "SELECT arrayJoin(log) FROM shirudo.node_status"
       1 signed: pass, enrolled, 0 rejected in the last hour
-      2 fresh: pass, last record 7 s ago
-      3 reported: FAIL, verdict ok, cond 0x1555, flags 0, tamper +16, build 59400f7e
-      4 chain: pass, root 2beddd58
+      2 fresh: pass, last record 3 s ago
+      3 reported: FAIL, verdict ok, cond 0x5555, flags 0, tamper +16, build 63e9e230
+      4 chain: pass, root e8b57c87
       5 head: pass, seq 1 of 1, generation 1
       6 set: pass, 1 loaded
       7 peers: no peers, 1 in group
@@ -255,7 +252,7 @@ Release the server
    .. code-block:: console
 
       target# shirudo upatch list
-      Archived upatches (/var/lib/shirudo/upatches):
+      upatches (0):
         none
       target# curl --silent --insecure https://127.0.0.1:8443/attack.php
       write note.txt: ok

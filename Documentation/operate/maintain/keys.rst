@@ -67,7 +67,9 @@ table lists every key.
      - Signed loaders of upatches and tree publications. A certificate
        joins the set when its
        vouch verifies under a certificate already in the set, starting
-       from the runtime primary. The set holds at most 16 certificates.
+       from the runtime primary. The set holds at most 16 certificates,
+       each with an ML-DSA-87 key: ``init`` refuses the whole set for a
+       runtime primary or a vouched certificate with any other.
    * - Revocation records
      - ``keys/revoked/<fingerprint>.der`` in the config image
      - Nothing. Each record removes the certificate it holds from the
@@ -88,8 +90,9 @@ table lists every key.
    * - Repository index certificates
      - ``etc/shirudo/bpm/keys/`` in the config image, named by
        ``key_file`` in ``etc/shirudo/bpm/registries.d/``
-     - The package index of that repository. shirudo does not require
-       ML-DSA-87 for them.
+     - The package index of that repository, which verifies under an
+       ML-DSA-87 certificate alone. ``bpm config register add`` and the
+       image generators refuse a certificate with any other key.
    * - Attestation key (AK) and endorsement key (EK)
      - The TPM. Both are primaries under the endorsement hierarchy with
        fixed templates, so one TPM always yields the same keys.
@@ -207,44 +210,44 @@ Check what a target trusts
 
       target# shirudo keys
       Certificate (/run/shirudo/runtime/keys/cert.der):
-        Subject:               /CN=shirudo
-        Issuer:                /CN=shirudo  (self-signed)
-        Public key:            ML-DSA-87
-        Fingerprint:           SHA256:c00c2d9a30c11dd98bb53200ac79c744b063a50489e5780968ea97bcb5745eb1
-        SPKI fingerprint:      SHA256:6bd6b1a28b631295a013102d358d371d52ab1c894587aedceaf02e472c88f858
-        Issued:                2026-11-03T14:52:11Z
+        Subject:               CN=shirudo
+        Issuer:                CN=shirudo
+        Self-signed:           yes
+        Algorithm:             ML-DSA-87
+        Fingerprint:           6bd6b1a28b631295a013102d358d371d52ab1c894587aedceaf02e472c88f858
+        Not before:            2026-11-03T14:52:11Z
 
       Signing key (/run/shirudo/runtime/keys/signing_key.pem):
         Present:               no, a target holds no private key
 
       Trusted set (2 members, 0 revoked, 0 unvouched):
-        a8be2bb837b0f052f7652f9edf446594a5465eed614d939964ddfcc96e61ba7f
-          sha256 79b04130628135a03630a0ed9e92a574f8701847404ec281469348a09b9b3b45
-          vouched by 6bd6b1a28b631295a013102d358d371d52ab1c894587aedceaf02e472c88f858
-        6bd6b1a28b631295a013102d358d371d52ab1c894587aedceaf02e472c88f858  (primary)
-          sha256 c00c2d9a30c11dd98bb53200ac79c744b063a50489e5780968ea97bcb5745eb1
+        FINGERPRINT                                                       ROLE
+        a8be2bb837b0f052f7652f9edf446594a5465eed614d939964ddfcc96e61ba7f  vouched by 6bd6b1a28b631295..
+        6bd6b1a28b631295a013102d358d371d52ab1c894587aedceaf02e472c88f858  primary
 
       Keyring (.bpf):
         Serial:                272801410
         Frozen serial:         272801410  (matches)
         Members (2):
-          serial=465853497   type=asymmetric  shirudo: 30dee65057025367c4c384928bcf1e4cd8fe0265  (frozen)
-          serial=91435879    type=asymmetric  shirudo: 7fa1d435249690766f8b1397122775d26f1ed92e  (frozen)
+          SERIAL      TYPE        FROZEN  DESCRIPTION
+          465853497   asymmetric  yes     shirudo: 30dee65057025367c4c384928bcf1e4cd8fe0265
+          91435879    asymmetric  yes     shirudo: 7fa1d435249690766f8b1397122775d26f1ed92e
 
       Keyring (.dm-verity):
         Serial:                799624487
         Frozen serial:         799624487  (matches)
         Members (1):
-          serial=403194297   type=asymmetric  shirudo: 7fa1d435249690766f8b1397122775d26f1ed92e  (frozen)
+          SERIAL      TYPE        FROZEN  DESCRIPTION
+          403194297   asymmetric  yes     shirudo: 7fa1d435249690766f8b1397122775d26f1ed92e
 
    ``Certificate`` is the runtime primary. The trusted set lists each
-   member by its SPKI fingerprint, with the SHA-256 of its DER and the
-   member that vouched for it. ``Keyring (.bpf)`` is what the kernel
-   verifies signed loaders against: the serial init froze, and one key
-   per member. ``Keyring (.dm-verity)`` holds the configured certificates
-   for config roots. ``(frozen)`` marks a member ``init``
-   recorded; a member marked ``(not frozen)`` is trusted by the kernel
-   all the same, and ``shirudo status`` reports the target ``tampered``.
+   member by its SPKI fingerprint, with the member that vouched for it.
+   ``Keyring (.bpf)`` is what the kernel verifies signed loaders against:
+   the serial init froze, and one key per member. ``Keyring
+   (.dm-verity)`` holds the configured certificates for config roots.
+   ``FROZEN`` is ``yes`` for a member ``init`` recorded; a member with
+   ``no`` is trusted by the kernel all the same, and ``shirudo status``
+   reports the target ``tampered``.
 
 2. Read the same set from the status report, each certificate with the
    key that holds it. The report folds the keyring sections while
@@ -259,10 +262,10 @@ Check what a target trusts
         Frozen serial:         272801410  (matches)
         Certificates:          2 trusted, 0 revoked, 0 unvouched, 2 in the bpf keyring
           a8be2bb837b0f052f7652f9edf446594a5465eed614d939964ddfcc96e61ba7f
-            CN=shirudo, ML-DSA-87, issued 2026-11-03
+            CN=shirudo, ML-DSA-87, not before 2026-11-03
             key 465853497  shirudo: 30dee65057025367c4c384928bcf1e4cd8fe0265  (frozen)
           6bd6b1a28b631295a013102d358d371d52ab1c894587aedceaf02e472c88f858  (primary)
-            CN=shirudo, ML-DSA-87, issued 2026-11-03
+            CN=shirudo, ML-DSA-87, not before 2026-11-03
             key 91435879  shirudo: 7fa1d435249690766f8b1397122775d26f1ed92e  (frozen)
       ...
 
@@ -308,7 +311,7 @@ that config on an existing target and reboot when appropriate.
    ``<standby-fingerprint>`` is the fingerprint that step 2 printed. Init
    pairs ``<name>.der`` with ``<name>.vouch`` by name. It refuses the whole
    config when a certificate under ``keys/trusted`` has no vouch that
-   verifies.
+   verifies, or holds a key that is not ML-DSA-87.
 
 4. Build and sign the config as
    :doc:`/operate/deploy/boot-integration` describes. For a new target,
@@ -358,8 +361,8 @@ from the kernel at once.
 
       operator$ shirudo bpm key fingerprint <revoked-cert.der>
 
-   The command prints the 64-character SPKI fingerprint, the same value
-   that ``shirudo keys`` prints.
+   The command prints the 64-character SPKI fingerprint, the value
+   ``shirudo keys`` prints as ``Fingerprint``.
 
 2. Add a revocation record to the config source tree:
 
@@ -446,7 +449,8 @@ signing changes from C to D.
    .. code-block:: console
 
       operator$ shirudo genkey --keys-dir <config-D>
-      operator$ shirudo-gen-runtime --binary <target-binary> \
+      operator$ shirudo-gen-runtime --binary <runtime-binary> \
+          --bootstrap-binary <target-binary> \
           --bootstrap-conf runtime.conf --cert <bpf-cert> \
           --config-cert <config-C>/cert.der \
           --config-cert <config-D>/cert.der \

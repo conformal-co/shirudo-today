@@ -17,7 +17,7 @@ the mechanism stops.
 Problem
 -------
 
-Upatches are BPF, so shirudo cannot switch BPF off. It needs a kernel
+upatches are BPF, so shirudo cannot switch BPF off. It needs a kernel
 that accepts BPF the operator signed and refuses BPF from anyone else,
 root with every capability included. Root can issue any system call, so
 the decision has to sit where root cannot step around it.
@@ -163,8 +163,8 @@ made inside the test run, reach it with ``kernel`` true.
        the record. A failed copy or a refused extension undoes the load.
 
 ``shirudo bpm`` installs, upgrades and tree operations skip the
-pre-flight row (they pass ``--no-precheck``); the keyring comparison runs
-again inside the load, so those paths keep it.
+pre-flight row; the keyring comparison runs again inside the load, so
+those paths keep it.
 
 When the signed ``SHPL`` section is present, shirudo opens its pinned
 ``shirudo_task_policy`` and ``shirudo_sock_policy`` before the test run
@@ -181,7 +181,16 @@ serializers under ``serializers/``, maps under ``maps/`` and the test-run
 program at ``test`` beside it. A dot in the name is written as ``~d``
 there. The directory carries the
 ``security.bpf.shirudo.payload`` extended attribute with the payload
-digest, which only a task with runtime authority can set.
+digest, which only a task with runtime authority can set, and for a
+uprobe ``security.bpf.shirudo.probed`` with the device and inode of
+the file each program probes, written before the payload. A ``uprobe``
+or ``uretprobe`` link reports its file as the descriptor the load
+attached through, so the load also writes the signed path of the first
+such program to ``security.bpf.shirudo.uprobe``, and the location of
+the upatch names that path. ``status`` compares the probed record with
+the file the signed path names, and each signed policy label with the
+file's ``security.bpf.shirudo.policy``, for its ``BinariesCovered``
+condition.
 :doc:`kernel-interfaces` lists the attributes each call sets.
 XDP expands each program's signed class mask into links on matching
 interfaces in the initial network namespace, with one endpoint per veth

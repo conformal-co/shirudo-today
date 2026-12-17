@@ -63,7 +63,7 @@ TEST_VM_MEMORY ?= 4G
 TEST_VM_DISK_SIZE ?= 30G
 TEST_VM_UBUNTU_CODENAME ?= resolute
 TEST_VM_VERBOSE ?= 0
-# Test VMs use kernel artifacts built from testing/kernel.
+# Test VMs use kernel artifacts built from kernel/.
 VM_KERNEL ?= $(if $(strip $(KERNEL)),$(KERNEL),bpf-next)
 VM_KERNEL_VERSION := $(patsubst v%,%,$(VM_KERNEL))
 VM_KERNEL_MIN := 7.4
@@ -105,7 +105,7 @@ TEST_VM_BUNDLE_SOURCES := $(sort $(wildcard \
 	$(ROOT)/vendor/libbpf/include/asm/*.h \
 	$(ROOT)/testing/helper/*.c $(ROOT)/testing/helper/*.h $(ROOT)/testing/helper/*.py \
 	$(ROOT)/testing/vm/bundle-images.sh $(ROOT)/testing/vm/image-fixtures.sh \
-	$(ROOT)/tools/gen-image/shirudo-gen-* $(ROOT)/tools/gen-image/*.sh \
+	$(ROOT)/tools/gen-image/shirudo-runtime-elf $(ROOT)/tools/gen-image/shirudo-gen-* $(ROOT)/tools/gen-image/*.sh \
 	$(ROOT)/tools/gen-image/*.in \
 	$(ROOT)/testing/vm/files/* \
 	$(ROOT)/testing/end2end/*.c $(ROOT)/completion/* $(ROOT)/systemd/*.in \
@@ -114,11 +114,14 @@ TEST_VM_BUNDLE_SOURCES := $(sort $(wildcard \
 	$(ROOT)/testing/fixtures/*.h \
 	$(ROOT)/testing/fixtures/policy-labels/* \
 	$(ROOT)/testing/fixtures/policy-exec-graph/* \
+	$(ROOT)/testing/fixtures/root-targets/* \
 	$(ROOT)/testing/fixtures/segments/*/* \
 	$(ROOT)/testing/fixtures/decoders/* \
 	$(ROOT)/upatches/kernel-obs/*.c $(ROOT)/upatches/kernel-obs/*.h $(ROOT)/upatches/kernel-obs/*.list \
 		$(ROOT)/upatches/kernel-obs/*.py $(ROOT)/upatches/kernel-obs/Beefile \
-	$(ROOT)/upatches/kernel-obs/decoders/*))
+	$(ROOT)/upatches/kernel-obs/decoders/* \
+	$(ROOT)/testing/fixtures/*.py \
+	$(ROOT)/upatches/java-watch/*.c $(ROOT)/upatches/java-watch/decoders/*))
 # The host's util/version_id.c is no input: every build of the host's
 # writes it, and the bundle's build writes its own.
 TEST_VM_BUNDLE_SOURCES := $(filter-out $(ROOT)/util/version_id.c,$(TEST_VM_BUNDLE_SOURCES))
@@ -196,7 +199,7 @@ require-vm-kernel:
 LOCAL_STACK ?= 1
 
 vm: require-vm-kernel test-vm-bundle
-	$(Q)VM_MODE=interactive VM_NAME="$(VM_NAME)" VM_TENANT="$(VM_TENANT)" \
+	$(Q)VM_MODE=interactive VM_NAME="$(VM_NAME)" \
 		TEST_VM_KERNEL="$(abspath $(VM_KERNEL_IMAGE))" \
 		TEST_VM_KERNEL_ARTIFACT_DIR="$(abspath $(VM_KERNEL_ARTIFACT_DIR))" \
 		TEST_VM_WORK_DIR="$(TEST_VM_WORK_DIR)" \
@@ -206,7 +209,6 @@ vm: require-vm-kernel test-vm-bundle
 		TEST_VM_DISK_SIZE="$(TEST_VM_DISK_SIZE)" \
 		TEST_VM_SSH_PORT="$(TEST_VM_SSH_PORT)" \
 		TEST_VM_MAP_EXPORT_ENDPOINT="$(TEST_VM_MAP_EXPORT_ENDPOINT)" \
-		TEST_VM_MAP_EXPORT_TENANT_ID="$(TEST_VM_MAP_EXPORT_TENANT_ID)" \
 		TEST_VM_MAP_EXPORT_INSECURE="$(TEST_VM_MAP_EXPORT_INSECURE)" \
 		TEST_VM_MAP_EXPORT_CA="$(TEST_VM_MAP_EXPORT_CA)" \
 		TEST_VM_OCI_CA="$(TEST_VM_OCI_CA)" \
@@ -246,14 +248,13 @@ shields:
 
 define run-target-vm
 VM_MODE=$(or $(4),$(if $(filter $(1),$(VM_SERVE_SUITES)),serve,test)) \
-		TEST_VM_SUITE="$(1)" VM_VERBOSE="$(TEST_VM_VERBOSE)" VM_NAME="$(2)" VM_TENANT="$(VM_TENANT)" \
+		TEST_VM_SUITE="$(1)" VM_VERBOSE="$(TEST_VM_VERBOSE)" VM_NAME="$(2)" \
 		TEST_VM_INITRD="$(3)" \
 		TEST_VM_KERNEL="$(abspath $(VM_KERNEL_IMAGE))" \
 		TEST_VM_KERNEL_ARTIFACT_DIR="$(abspath $(VM_KERNEL_ARTIFACT_DIR))" \
 		TEST_VM_WORK_DIR="$(TEST_VM_WORK_DIR)" \
 		TEST_VM_RUNTIME_CACHE_DIR="$(TEST_VM_RUNTIME_CACHE_DIR)" \
 		TEST_VM_MAP_EXPORT_ENDPOINT="$(TEST_VM_MAP_EXPORT_ENDPOINT)" \
-		TEST_VM_MAP_EXPORT_TENANT_ID="$(TEST_VM_MAP_EXPORT_TENANT_ID)" \
 		TEST_VM_MAP_EXPORT_INSECURE="$(TEST_VM_MAP_EXPORT_INSECURE)" \
 		TEST_VM_MAP_EXPORT_CA="$(TEST_VM_MAP_EXPORT_CA)" \
 		TEST_VM_OCI_CA="$(TEST_VM_OCI_CA)" \
@@ -269,9 +270,10 @@ endef
 # of functional tests in number order, and the end-to-end tests. A test with
 # a target number (t?1??) runs in a VM its family boots from the bundle, so
 # no test finds what another family left behind; tpm boots a second VM
-# before init, without the initrd, for the TPM register tests. VM=0 leaves
-# out every test that boots a VM. BACKEND=0 leaves out the SQL tests of
-# tools/backend, which need docker or podman and read no C.
+# before init, without the initrd, for the TPM register tests, and image
+# one whose boot config vouches for an RSA signer, which init must refuse.
+# VM=0 leaves out every test that boots a VM. BACKEND=0 leaves out the SQL
+# tests of tools/backend, which need docker or podman and read no C.
 VM ?= 1
 BACKEND ?= 1
 UNIT_SUITES := $(sort $(basename $(notdir $(filter-out %/unit.c, \
@@ -280,7 +282,10 @@ family-list = $(shell cd $(ROOT)/testing/functional && \
 	ls */t[0-9]$(1)[0-9][0-9]-*.sh | \
 	awk -F/ '{ print substr($$2, 2, 1), $$1 }' | sort -u | cut -d' ' -f2)
 FAMILIES := $(call family-list,[0-9])
-CI_BPM_FAMILIES := $(filter bpm bpm-%,$(FAMILIES))
+# A family that runs only when it is named, functional/<family>: bpm-limit
+# loads every upatch a target of the bundle holds, one TPM extend each.
+NAMED_FAMILIES := bpm-limit
+CI_BPM_FAMILIES := $(filter-out $(NAMED_FAMILIES),$(filter bpm bpm-%,$(FAMILIES)))
 VM_SUITES := $(call family-list,1) end2end
 # The host runs the end-to-end VM's target tests over SSH, where it can act
 # between them; the families' VMs run theirs themselves.
@@ -289,7 +294,8 @@ vm-tests = $(if $(strip $(1)),$(if $(filter 0,$(VM)),:,\
 	$(MAKE) $(addprefix vm-test-,$(1))),:)
 .PHONY: functional-ci-1 functional-ci-2 functional-ci-3 functional-ci-4
 .PHONY: $(addprefix unit/,$(UNIT_SUITES)) $(addprefix functional/,$(FAMILIES)) \
-	$(addprefix vm-test-,register $(VM_SUITES)) vm-node-end2end
+	$(addprefix vm-test-,register signer-algorithm $(VM_SUITES)) \
+	vm-node-end2end
 
 all:
 	+$(Q)$(MAKE) unit
@@ -313,7 +319,7 @@ ci-checks:
 
 functional: build-operator
 	$(Q)$(ROOT)/testing/run-tests.sh functional
-	+$(Q)$(call vm-tests,$(filter-out end2end,$(VM_SUITES)))
+	+$(Q)$(call vm-tests,$(filter-out end2end $(NAMED_FAMILIES),$(VM_SUITES)))
 
 $(addprefix functional/,$(FAMILIES)): functional/%: build-operator
 	$(Q)$(ROOT)/testing/run-tests.sh functional/$*
@@ -326,7 +332,7 @@ CI_UPATCH_FAMILIES := upatch upatch-many
 functional-ci-1: $(addprefix functional/,$(CI_UPATCH_FAMILIES))
 functional-ci-2: functional/tamperproof
 functional-ci-3: $(addprefix functional/,$(CI_BPM_FAMILIES))
-functional-ci-4: $(addprefix functional/,$(filter-out $(CI_UPATCH_FAMILIES) tamperproof $(CI_BPM_FAMILIES),$(FAMILIES)))
+functional-ci-4: $(addprefix functional/,$(filter-out $(CI_UPATCH_FAMILIES) tamperproof $(CI_BPM_FAMILIES) $(NAMED_FAMILIES),$(FAMILIES)))
 
 # The end-to-end test boots the operator VM, which builds the operator
 # package and alone gets the signing key on its own disk; while it serves,
@@ -370,8 +376,10 @@ vm-node-end2end:
 		$(call run-target-vm,end2end,$(if $(VM_NAME),$(VM_NAME)-end2end-$(END2END_NODE)),1,node)
 
 vm-test-tpm: vm-test-register
+vm-test-image: vm-test-signer-algorithm
 
-$(addprefix vm-test-,register $(filter-out end2end,$(VM_SUITES))): \
+$(addprefix vm-test-,register signer-algorithm \
+		$(filter-out end2end,$(VM_SUITES))): \
 		vm-test-%: require-vm-kernel test-vm-bundle
 	$(Q)$(call run-target-vm,$*,$(if $(VM_NAME),$(VM_NAME)-$*),$(if $(filter register,$*),0,1))
 

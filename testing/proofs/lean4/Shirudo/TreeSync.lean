@@ -12,19 +12,31 @@ runs `tree_recover_pending()` and writes the state with the publication's
 generation, manifest digest and head. Then, for each operation past the
 cursor that its selector matches, it writes `pending.json`, installs the
 upatch, extends the register and records the `tree_op` event, appends a line
-to the tree eventlog and one to the outcomes record, writes the state with
-the new cursor and projection root and unlinks `pending.json`; one the
+to the tree eventlog and one to the outcomes record, updates the upatch's
+status, writes the state with the new cursor and projection root and
+unlinks `pending.json`; one the
 selector does not match gets its outcome line and moves the cursor. At the
 end it writes the state again, for the cursor a run of unmatched operations
 moved.
 
-The model follows the C step by step: a node is its five files, a sync the
-list of writes it makes, each atomic, and a crash or a refusal after some of
-them the writes before it. Root picks every input: any publication the
+The model tracks the tree cursor and both logs, with the pending record
+and the TPM. It leaves per-upatch status files out. A sync is the list of
+writes it makes to the modeled state, each atomic, and a crash or a refusal
+leaves the writes before it. Root picks every input: any publication the
 node's key signed, in any manifest a registry wraps it in, the selector's
 answers, where each sync stops, and reboots, which start this boot's
 records afresh. `Later` orders every two points of the node's history,
 those inside one sync included.
+
+A node leaves its tree for another one through `tree_leave_run()`, which
+`History` adds to the steps as a return to the node before its first sync
+(`history_reach`): what follows is stated of the history since the node's
+last leave. The state `tree_leave_run()` then writes of the tree joined is,
+for a tree the node joins by a walk, that tree's first segment with
+nothing applied: the first write of a sync of that segment, which stopped
+there, a step of the history like any other. For a tree the node joins
+through a snapshot it is the state that join writes first, which the model
+leaves out with the join, as the end of this comment says.
 
 For every such history the node never goes back: the generation and the
 cursor never decrease and the tree eventlog only grows (`generation_mono`,
@@ -80,7 +92,7 @@ holds: it succeeds or stops the sync. A stop after an install and before its
 measure leaves the operation pending and unmeasured, so the next sync
 applies it again, and that goes on to measure it: `upatch_install()` takes
 the payload already loaded under the name as installed, and
-`upatch_remove()` an upatch already gone as removed.
+`upatch_remove()` a upatch already gone as removed.
 testing/proofs/cbmc/bpm-tree-follows.c proves
 `tree_publication_follows()` returns 0 exactly when `Follows` holds and asks
 for a walk exactly when the publication starts past the cursor.
@@ -94,7 +106,12 @@ one and two operations, the last with and without a pending record
 (bpm-tree-sync-model, -application, -pending), and through a walk back over
 one sealed segment of one operation (bpm-tree-sync-walk);
 bpm-tree-recovery-model checks `tree_recover_pending()` alone on
-publications of up to two operations.
+publications of up to two operations. The restatement refuses two things
+`run` does not: a publication of another tree than the one the node's
+subscription names, `tree_publication_expected()`, when it names one, and
+for a node without a state a publication from before the node left that
+tree, `tree_left_allows()`. A sync it refuses there writes nothing, so
+every theorem holds with it.
 
 A publication that starts past the cursor is a segment the node reaches by
 walking back through the sealed segments before it. The sync then takes
@@ -116,6 +133,17 @@ segments apply the operations the unsegmented tree applies, in its order,
 with the same records. The base check and the prefix check of the walk
 only refuse more; the model leaves them out, as it does the digest
 checks.
+
+A node without a state joins a tree through the snapshot its publication
+names, when it names one (`tree_join()`). It applies the snapshot's
+operations in place of the segments before the one that names it, under a
+cursor of its own and with no outcome line, then starts the outcomes
+record with one line at the snapshot's seq and moves the cursor there.
+`Step` has no such join, and the node it leaves has an outcomes record
+that starts at the snapshot's seq, where `outcomes_cover` has a line for
+every operation from 1. The theorems here are stated of a node that takes
+its tree from the first operation. They cover neither a join through a
+snapshot nor the syncs after it.
 -/
 
 namespace Shirudo.TreeSync
@@ -3095,5 +3123,47 @@ theorem walk_same_ops (sel : Op I D → Bool) :
     rw [c1, w1, d1]
 
 end walk
+
+/-! ### Leaving a tree -/
+
+section leave
+variable [DecidableEq T] [DecidableEq M] [DecidableEq I] [DecidableEq D]
+variable (H : D → D → D) (init : D)
+
+/-- The life of a node that may leave its tree: steps, and leaves.
+`tree_leave_run()` of builtin-bpm.c measures a `tree_leave` event, after
+which `eventlog_tree_op_measured()` reads none of this boot's earlier
+`tree_op` records, and then takes the tree's directory away in one
+rename, which drops the state, the pending record, the tree eventlog and
+the outcomes record together. No sync runs between the two, as a sync
+finishes a recorded leave before anything else, though a reboot may. So
+a leave leaves the node as it was before its first sync. -/
+inductive History (Signed : Pub T M I D → M → Prop) :
+    Node T M I D → Prop where
+  | start : History Signed Node.empty
+  | step {n n' : Node T M I D} :
+      History Signed n → Step H init Signed n n' → History Signed n'
+  | leave {n : Node T M I D} : History Signed n → History Signed Node.empty
+
+/-- Whatever trees a node left, it is a node some sequence of syncs,
+crashes and reboots leaves from before its first sync, the ones since its
+last leave. Every theorem about such a node therefore holds of it: between
+two leaves it follows one tree and never goes back. Across a leave nothing
+is claimed, and nothing could be: the node starts the next tree from its
+first operation, or through its snapshot, a join the model leaves out. -/
+theorem history_reach {Signed : Pub T M I D → M → Prop} {n : Node T M I D}
+    (h : History H init Signed n) : Reach H init Signed n := by
+  induction h with
+  | start => exact Steps.refl _
+  | step _ hs ih => exact Steps.tail ih hs
+  | leave _ _ => exact Steps.refl _
+
+/-- A node that left any number of trees keeps the invariant. -/
+theorem history_inv {Signed : Pub T M I D → M → Prop}
+    (ha : Assumptions H init Signed) {n : Node T M I D}
+    (h : History H init Signed n) : Inv H init Signed n :=
+  reach_inv H init ha (history_reach H init h)
+
+end leave
 
 end Shirudo.TreeSync

@@ -22,7 +22,7 @@ on the operator host against what you installed.
 
 This page enrolls a target once, then collects and verifies evidence.
 Enrollment records the names of the TPM's attestation key and
-endorsement key, and there are two ways to trust them:
+endorsement key, and there are three ways to trust them:
 
 - `Enroll from a target activation`_: the target answers a credential
   challenge, which the TPM can only answer when the attestation key is in
@@ -32,6 +32,10 @@ endorsement key, and there are two ways to trust them:
 - `Enroll from a builder's records`_: the hypervisor or provisioning step
   that created the TPM's keys records their names before handover, with
   no exchange with the target. Use it when you trust that builder.
+- `Enroll through an enrollment service`_: the target runs the
+  activation itself, at boot, with a service that vouches for its
+  endorsement key from the EC2 API or from your inventory. Use it for
+  more targets than you want to enroll by hand.
 
 Either way, every later verification pins those names. The checks only
 mean something when you pin the values the target reports about itself,
@@ -95,6 +99,11 @@ document passes, as `A verify that pins nothing`_ shows.
    * - ``--ek-name=<ek-name>``
      - Optional. The endorsement key in the evidence is the enrolled
        one.
+   * - ``--require-p384-ek``
+     - Optional. The endorsement key in the evidence is on P-384.
+       Without it, verify notes a key on RSA-2048 and passes. Use it
+       for targets whose TPM has the key on P-384, so that a target
+       cannot answer with the weaker one.
    * - ``--expect-credential=<credential>``
      - At enrollment. The attestation key activated the credential you
        made for it under the endorsement key. Needs ``--ak-name``.
@@ -209,8 +218,12 @@ nonce, and a challenge in between.
    as virtual TPMs usually are, needs ``--ek-name=<ek-name>`` from an
    inventory you trust instead. ``--trust-presented-ek`` waives the
    check and proves only that the same TPM answers each time. The
-   command prints its checks, then ``challenge: challenge.json`` and
-   ``credential: <credential>``. Keep the credential on the operator
+   report says whether the endorsement key is on P-384. A target
+   presents that key unless the TPM's only endorsement certificate is
+   for a key on RSA-2048; add ``--require-p384-ek`` to make no
+   challenge for such a key. The command prints its checks and
+   ``Verdict: OK``, then the path it wrote under ``Challenge:`` and the
+   credential under ``Credential:``. Keep the credential on the operator
    host.
 
 5. Copy ``challenge.json`` to the target and answer it, with a new
@@ -235,7 +248,7 @@ nonce, and a challenge in between.
 
    The report must contain
    ``OK    attestation key: activated the credential made for it under the endorsement key``
-   and end with ``verdict: ok``.
+   and end with ``Verdict: OK``.
 
 7. Record ``<ak-name>`` and ``<ek-name>`` for this target in your
    inventory. Every later verification pins them.
@@ -307,28 +320,30 @@ one QEMU's or libvirt's swtpm will use.
 
    .. code-block:: console
 
-      builder$ tpm2_createprimary -C e -g sha256 -G ecc256:ecdsa-sha256:null \
+      builder$ tpm2_createprimary -C e -g sha256 -G ecc384:ecdsa-sha384:null \
           -a 'fixedtpm|fixedparent|sensitivedataorigin|userwithauth|restricted|sign' \
           -c ak.ctx
       builder$ tpm2_readpublic -c ak.ctx -o ak.pub
       builder$ tpm2_flushcontext -t
 
-4. Create the endorsement key from the TCG default template, and save its
-   public area:
+4. Create the endorsement key from the TCG high-range P-384 template,
+   and save its public area:
 
    .. code-block:: console
 
-      builder$ tpm2_createek -c - -G ecc -u ek.pub
+      builder$ tpm2_createek -c - -G ecc384 -u ek.pub
 
-   The evidence carries the ECC endorsement key unless the TPM's only
-   endorsement certificate is RSA; use ``-G rsa`` for such a TPM.
+   The evidence carries the P-384 endorsement key unless the TPM's only
+   endorsement certificate is RSA; use ``-G rsa`` for such a TPM, and
+   ``000b`` and the SHA-256 for its name below.
 
-5. Compute the two names, ``000b`` and the SHA-256 of each public area:
+5. Compute the two names, the SHA-256 of the attestation key's public
+   area and the SHA-384 of the endorsement key's:
 
    .. code-block:: console
 
       builder$ echo 000b$(tail -c +3 ak.pub | sha256sum | cut -c1-64)
-      builder$ echo 000b$(tail -c +3 ek.pub | sha256sum | cut -c1-64)
+      builder$ echo 000c$(tail -c +3 ek.pub | sha384sum | cut -c1-96)
 
    The first line is ``<ak-name>``, the second ``<ek-name>``.
 
@@ -348,13 +363,14 @@ one QEMU's or libvirt's swtpm will use.
 
 8. If you run the keepalive backend, enroll the key from the builder's
    names with :doc:`/operate/backend/enroll-put`, which also names the
-   node and keeps the binding. It can run before the target first boots;
-   its first keepalive joins it:
+   node, files it under its tenant and keeps the binding. The tenant is
+   one you added with :doc:`/operate/backend/tenants-put`. It can run
+   before the target first boots; its first keepalive joins it:
 
    .. code-block:: console
 
-      operator$ printf '{"source": "%s", "nodes": [{"ak_name": "%s", "ek_name": "%s", "node_id": "%s"}]}' \
-          <builder> <ak-name> <ek-name> <node-id> | tools/backend/jobs/enroll-put -
+      operator$ printf '{"source": "%s", "tenant": "%s", "nodes": [{"ak_name": "%s", "ek_name": "%s", "node_id": "%s"}]}' \
+          <builder> <tenant> <ak-name> <ek-name> <node-id> | tools/backend/jobs/enroll-put -
 
 9. Verify every evidence document with the recorded names, as
    `Verify evidence`_ shows. There is no credential to expect:
@@ -380,6 +396,75 @@ endorsement certificate check: pass that name as ``--ek-name`` in step 4
 of `Enroll from a target activation`_, and the challenge proves that the
 attestation key is in that TPM.
 
+Enroll through an enrollment service
+------------------------------------
+
+The two paths above take an operator for each target. With an
+enrollment service a target does the activation itself: ``shirudo
+attest enroll`` sends the service the name of its attestation key and
+what it claims to be, answers the credential challenge the service
+makes for the endorsement key it vouches for, and the service verifies
+the answer and records the binding in the backend.
+
+1. Run the service where the targets reach it, with a policy that says
+   which machines are yours.
+
+2. Put the certificate of the authority that issued the service's TLS
+   certificate into the config image's source tree, for example as
+   ``etc/shirudo/enroll-ca.pem``, and add the settings to its
+   ``etc/shirudo/shirudo.conf``:
+
+   .. code-block:: none
+
+      enroll.url = https://enroll.example:8443
+      enroll.provider = tpm
+      enroll.ca_file = /etc/shirudo/enroll-ca.pem
+      tenant.token_file = /etc/shirudo/tenant-token
+
+   ``enroll.provider`` is ``aws`` on an EC2 instance with a NitroTPM and
+   ``tpm`` on a machine whose TPM holds an endorsement certificate.
+   ``etc/shirudo/tenant-token`` holds the token of the tenant the node
+   enrolls into, as the service's operator gave it to you, with mode
+   ``0600``: anyone who can read the image can read the token
+   (:doc:`/reference/configuration`). Leave ``tenant.token_file`` out
+   for a service that enrolls keys without a token.
+   Build, sign and activate the image
+   (:doc:`/operate/run/deliver-packages`).
+
+3. Boot the target. ``shirudo-enroll.service`` runs ``shirudo attest
+   enroll`` after ``init`` and tries again until the service has
+   enrolled the key. It stops when the service refuses the key or the
+   settings are invalid (:doc:`/reference/systemd-units`). To enroll at
+   once:
+
+   .. code-block:: console
+
+      target# shirudo attest enroll
+
+   The command prints nothing on success and logs ``attest enroll:
+   enrolled as <node>``. A failure names its kind in parentheses
+   (:doc:`/reference/cli/attest-enroll`).
+
+4. Read the result on the target:
+
+   .. code-block:: console
+
+      target# shirudo status
+
+   and in the backend, where the node reads ``enrolled`` in place of
+   ``untrusted``.
+
+The target enrolls once for its attestation key, service and tenant
+token, and later boots find ``/var/lib/shirudo/enrolled`` and send
+nothing. What the
+target reports about its enrollment is what the service told it. The
+evidence that the key is in a TPM of yours is the answer the service
+verified, which verifies again offline with the nonce and the credential
+of its challenge.
+
+Every later verification still pins the names, as after the other two
+paths: take ``ak_name`` and ``ek_name`` from ``shirudo.enrollments``.
+
 Predict the register
 --------------------
 
@@ -398,12 +483,15 @@ records, never from the target's eventlog.
 
    .. code-block:: console
 
-      operator$ shirudo attest predict --cert=cert.der --cert=own.der \
-          --event=load:basic=46f3d9f5f6568bddb7692cad28e99a86a3104192d8a2251f9ef9ec6d593c2035
-      set_digest: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-      init_event: cb206abf8e514bc714fc69f372d464d2c7512f1489431aed2319551c5ed34b9a
-      register_at_boot: d1bdb80f7c0cfc1560f0a5a0b974d282bfd05fc95852b7649d59a054b450aa51
-      register_after_events: ff0eb201e073fdeeba80a4b268f039bea58ec6dd2998e6651c4834ee99f3e103
+      operator$ shirudo attest predict --cert cert.der --cert own.der \
+          --event load:basic=46f3d9f5f6568bddb7692cad28e99a86a3104192d8a2251f9ef9ec6d593c2035
+      Set digest:            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      Init event:            cb206abf8e514bc714fc69f372d464d2c7512f1489431aed2319551c5ed34b9a
+      Register at boot:      d1bdb80f7c0cfc1560f0a5a0b974d282bfd05fc95852b7649d59a054b450aa51
+      Register after events: ff0eb201e073fdeeba80a4b268f039bea58ec6dd2998e6651c4834ee99f3e103
+      NV name:               none
+      Anchor:                none
+      PCR after anchor:      none
 
    Pass one ``--cert=`` for each certificate the target enrolled: the
    runtime primary and each vouched certificate of the selected config,
@@ -412,12 +500,13 @@ records, never from the target's eventlog.
    boot, in
    order: ``load:<name>=<payload-sha256>``,
    ``unload:<name>=<payload-sha256>``,
-   ``revoke:<label>=<cert-sha256>`` or ``tree:<seq>=<digest>``.
+   ``revoke:<label>=<cert-sha256>``, ``tree:<seq>=<digest>`` or
+   ``tree-leave:<tree-id>@<seq>=<projection-root>``.
 
-   ``set_digest`` covers the boot set, ``init_event`` is the init
-   record's digest and ``register_at_boot`` is the register right after
-   init. ``register_after_events`` is the value to pin with
-   ``--expect-chain``. Without events, pin ``register_at_boot``. The
+   ``Set digest:`` covers the boot set, ``Init event:`` is the init
+   record's digest and ``Register at boot:`` is the register right after
+   init. ``Register after events:`` is the value to pin with
+   ``--expect-chain``. Without events, pin ``Register at boot:``. The
    test target in the example enrolled two certificates, ``cert.der`` and
    ``own.der``, restored no upatch at boot and loaded one after.
 
@@ -470,7 +559,7 @@ Verify evidence
    you activated. ``<config-pcr>`` is ``config.pcr`` of the runtime
    bootstrap file.
 
-3. Check the exit status: 0 for ``verdict: ok``, 1 for ``verdict: fail``
+3. Check the exit status: 0 for ``Verdict: OK``, 1 for ``Verdict: FAIL``
    and 2 for a usage error or a file that is not an evidence document.
 
 The report prints one line per check, ``OK`` or ``FAIL``, and ``NOTE``
@@ -486,21 +575,22 @@ verified with ``--ak-name`` and ``--expect-chain`` only:
      OK    attestation key: name matches its public area
      OK    attestation key: the pinned key
      OK    endorsement key: name matches its public area
-     OK    endorsement key: TCG default template under the endorsement policy
+     OK    endorsement key: TCG high-range P-384 template under the endorsement policy
+     OK    endorsement key: on P-384
      OK    quote: ECDSA signature by the attestation key
      OK    quote: signed by the key as an endorsement primary
-     OK    quote: carries the expected challenge
+     OK    quote: carries the nonce
      OK    quote: covers the PCRs the document lists
      OK    quote: PCR digest matches the listed values
      OK    register: ECDSA signature by the attestation key
      OK    register: signed by the key as an endorsement primary
-     OK    register: carries the expected challenge
+     OK    register: carries the nonce
      OK    register: certification names the listed index
      OK    register: certified contents match the listed value
      OK    quote and certification are of one TPM boot
      OK    register after quote: ECDSA signature by the attestation key
      OK    register after quote: signed by the key as an endorsement primary
-     OK    register after quote: carries the expected challenge
+     OK    register after quote: carries the nonce
      OK    register after quote: same index and value on both sides of the PCR quote
      OK    config: config root history matches the quoted PCR
      NOTE  config root has no operator approval; use --expect-config-root with --expect-config-pcr
@@ -516,7 +606,7 @@ verified with ``--ak-name`` and ``--expect-chain`` only:
      OK    anchor: PCR 9 equals the recorded value extended by the anchor
      OK    state: register equals the expected value
      NOTE  event after boot: upatch_load basic
-   verdict: ok
+   Verdict:               OK
 
 Read it in groups:
 
@@ -529,7 +619,7 @@ Read it in groups:
   ``--expect-config-root``.
 - The eventlog and binding lines replay this boot's records to the
   certified register and recompute the register's name from the PCR
-  values it was bound to. ``note  binding: made in the initrd`` is the
+  values it was bound to. ``NOTE  binding: made in the initrd`` is the
   target's own claim. With ``--expect-bind-pcr``, the report adds
   ``binding: PCR 9 held the expected value`` and the same line for
   PCR 11, which check the binding against values you know.
@@ -552,7 +642,7 @@ A wrong or stale nonce fails the first check, and the verdict follows:
      FAIL  nonce matches the request
      OK    attestation key: restricted, fixed to this TPM
    ...
-   verdict: fail
+   Verdict:               FAIL
 
 A target whose state differs from your records fails the state lines.
 This report is from a second test target. The verifier expected the boot
@@ -573,7 +663,7 @@ set only, but a load and an unload happened after boot:
      FAIL  state: 2 events after boot change the register
      NOTE  event after boot: upatch_load shirudo-test-basic
      NOTE  event after boot: upatch_unload shirudo-test-basic
-   verdict: fail
+   Verdict:               FAIL
 
 The init event line fails too, because that target enrolled two
 certificates and the verifier passed one. A failed state check does not
@@ -590,7 +680,6 @@ evidence and the nonce:
 .. code-block:: console
 
    operator$ shirudo attest verify --evidence=ev.json --nonce=$NONCE
-   attest verify: no --ak-name; the signer is not pinned
      OK    nonce matches the request
      OK    attestation key: restricted, fixed to this TPM
      OK    attestation key: name matches its public area
@@ -599,7 +688,7 @@ evidence and the nonce:
      NOTE  no expected state given; the register value is e57e1428ab398e758b63f8eda52bac87b5d85c1368c2d8d786ed446448e46239
      NOTE  event after boot: upatch_load shirudo-test-basic
      NOTE  event after boot: upatch_unload shirudo-test-basic
-   verdict: ok
+   Verdict:               OK
 
 The verdict is ``ok`` and the exit status 0, but the run proves only
 that some TPM signed a consistent document for this nonce. A consistent
