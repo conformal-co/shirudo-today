@@ -68,7 +68,7 @@ static int push(const char **argv, int *n, const char *arg)
 /* Read what clang -dumpversion prints into out, terminated. */
 static int clang_dumpversion(const char *clang, char *out, size_t size)
 {
-	const char *argv[] = { clang, "-dumpversion", NULL };
+	const char *const argv[] = { clang, "-dumpversion", NULL };
 	posix_spawn_file_actions_t actions;
 	size_t len = 0;
 	int fds[2], status, ret;
